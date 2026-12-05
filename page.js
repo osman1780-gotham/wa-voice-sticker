@@ -121,6 +121,10 @@ ol.list li::before{
 .bullets li:last-child{margin-bottom:0}
 .bullets svg{width:18px;height:18px;flex:none;margin-top:4px}
 
+.paper.tt{margin-top:clamp(16px,2.2vw,22px)}
+.paper.tt .lead2{color:var(--paper-dim);font-size:14.5px;margin:0 0 16px;max-width:60ch}
+.paper.tt input{width:100%;padding:14px 16px;border-radius:var(--r-m);border:1.5px solid #e3d7bf;background:#fff;color:var(--paper-ink);font-family:var(--font-body);font-size:15px;direction:ltr;text-align:left;outline:none;transition:border-color .18s,box-shadow .18s}
+.paper.tt input:focus{border-color:var(--green);box-shadow:0 0 0 4px rgba(37,211,102,.18)}
 footer{margin-top:clamp(24px,4vw,40px);color:rgba(246,243,255,.5);font-size:12.5px;text-align:center;line-height:1.8}
 .hide{display:none!important}
 
@@ -205,7 +209,20 @@ footer{margin-top:clamp(24px,4vw,40px);color:rgba(246,243,255,.5);font-size:12.5
     </div>
   </div>
 
-  <footer>البوت ده مش تابع لواتساب رسميًا، وكل واحد بيربط رقمه هنا بيعرّض رقمه لخطر الحظر من واتساب. استخدمه على مسؤوليتك.</footer>
+  <div class="paper tt fade d2">
+    <div class="label">تيك توك</div>
+    <h2>حوّل فيديو تيك توك لملصق</h2>
+    <p class="lead2">الصق لينك الفيديو، والبوت ينزّله ويحوّله ملصق بصوته، وينزّله في شات «رسالة لنفسك» على واتساب على طول. الرقم لازم يكون مربوط ومتصل.</p>
+    <label class="f" for="tturl">لينك الفيديو</label>
+    <input id="tturl" type="url" inputmode="url" autocomplete="off" dir="ltr" placeholder="https://vm.tiktok.com/…">
+    <button id="ttgo" class="btn">حوّله لملصق وابعته</button>
+    <div id="tterr" class="err hide"></div>
+    <div id="ttok" class="note hide" style="background:#e7fbef;border-color:#a9e8c4;color:#0f6b3a">
+      <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" fill="#25d366"/><path d="m7.5 12.4 3.1 3.1 6-6.4" stroke="#0b2e1a" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span id="ttokText">تم ✅ الملصق في شات «رسالة لنفسك».</span>
+    </div>
+  </div>
+
 </div>
 <script>
 var $ = function (id) { return document.getElementById(id) }
@@ -251,6 +268,35 @@ $('go').addEventListener('click', async function () {
     $('err').textContent = 'مش قادر أوصل للسيرفر'; show('err', true)
   }
   busy = false; $('go').disabled = false; $('go').textContent = 'هات كود الربط'
+})
+
+var ttBusy = false
+function ttSay(msg) { $('tterr').textContent = msg; show('tterr', true); show('ttok', false) }
+
+$('ttgo').addEventListener('click', async function () {
+  if (ttBusy) return
+  var link = ($('tturl').value || '').trim()
+  var number = ($('num').value || '').replace(/\\D/g, '')
+  show('tterr', false); show('ttok', false)
+  if (!link) return ttSay('حط لينك الفيديو الأول.')
+  if (!number) { ttSay('اكتب رقمك في خانة الربط فوق الأول.'); $('num').focus(); return }
+  ttBusy = true; $('ttgo').disabled = true; $('ttgo').textContent = 'بجهز الملصق…'
+  try {
+    var s = await fetch('/api/session?number=' + encodeURIComponent(number)).then(function (r) { return r.json() })
+    if (!s.paired) { ttSay('الرقم ده مش مربوط لسه. اربط رقمك من خطوات الربط فوق، وبعدها ارجع هنا.'); $('num').focus(); return }
+    if (!s.connected) { ttSay('الرقم مربوط بس مش متصل دلوقتي. افتح واتساب من الموبايل واستنى ثانية وجرب تاني.'); return }
+    var r = await fetch('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: link, number: number }) })
+    var j = await r.json()
+    if (j.ok) {
+      $('ttokText').textContent = 'تم ✅ الملصق في شات «رسالة لنفسك»' + (j.seconds ? ' (' + j.seconds + ' ثانية' + (j.audio ? '، بصوت' : '') + ')' : '') + '.'
+      show('ttok', true)
+    } else {
+      ttSay(j.error || 'حصلت مشكلة، جرب تاني.')
+    }
+  } catch (e) {
+    ttSay('مش قادر أوصل للسيرفر دلوقتي. جرب تاني بعد شوية.')
+  }
+  ttBusy = false; $('ttgo').disabled = false; $('ttgo').textContent = 'حوّله لملصق وابعته'
 })
 
 refresh()
