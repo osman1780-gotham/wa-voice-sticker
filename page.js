@@ -278,7 +278,7 @@ $('ttgo').addEventListener('click', async function () {
   var link = ($('tturl').value || '').trim()
   var number = ($('num').value || '').replace(/\\D/g, '')
   show('tterr', false); show('ttok', false)
-  if (!link) return ttSay('حط لينك الفيديو الأول.')
+  if (!link) { ttSay('حط لينك الفيديو الأول.'); return }
   if (!number) { ttSay('اكتب رقمك في خانة الربط فوق الأول.'); $('num').focus(); return }
   ttBusy = true; $('ttgo').disabled = true; $('ttgo').textContent = 'بجهز الملصق…'
   try {
@@ -295,8 +295,9 @@ $('ttgo').addEventListener('click', async function () {
     }
   } catch (e) {
     ttSay('مش قادر أوصل للسيرفر دلوقتي. جرب تاني بعد شوية.')
+  } finally {
+    ttBusy = false; $('ttgo').disabled = false; $('ttgo').textContent = 'حوّله لملصق وابعته'
   }
-  ttBusy = false; $('ttgo').disabled = false; $('ttgo').textContent = 'حوّله لملصق وابعته'
 })
 
 refresh()
