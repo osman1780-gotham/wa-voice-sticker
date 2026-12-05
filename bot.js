@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import pino from 'pino'
 import makeWASocket, {
+  proto,
   fetchLatestWaWebVersion,
   useMultiFileAuthState,
   DisconnectReason,
@@ -127,6 +128,26 @@ function unwrap(message) {
 
 const isSelfJid = (u, jid) => !!jid && u.selfIds.has(jidNormalizedUser(jid))
 
+// Sound stickers: WhatsApp plays the embedded audio only when the audio message looks
+// like a voice note (ptt) and carries the 64-bar waveform it draws under the sticker.
+// The bundled sender leaves both out, so fill them in right before the sticker encodes.
+let pendingWaveform = null
+{
+  const origStickerEncode = proto.Message.StickerMessage.encode
+  proto.Message.StickerMessage.encode = function (m, w) {
+    try {
+      if (m && m.audioMessage) {
+        m.audioMessage.ptt = true
+        if (!m.audioMessage.waveform && pendingWaveform) m.audioMessage.waveform = pendingWaveform
+        if (!m.audioMessage.mediaKeyTimestamp) m.audioMessage.mediaKeyTimestamp = Math.floor(Date.now() / 1000)
+      }
+      if (m && m.width == null) m.width = 512
+      if (m && m.height == null) m.height = 512
+    } catch {}
+    return origStickerEncode.call(this, m, w)
+  }
+}
+
 // Hard guard: a connection may only ever write into its own number's self-chat.
 function assertSelf(u, jid) {
   if (!isSelfJid(u, jid)) throw new Error('refusing to send outside the self chat: ' + jid)
@@ -175,6 +196,7 @@ async function handleVideo(u, msg) {
     const inputPath = path.join(dir, 'in.mp4')
     await fs.writeFile(inputPath, buf)
     const r = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS })
+    pendingWaveform = r.waveform || null
     const sticker = await fs.readFile(r.webpPath)
     assertSelf(u, jid)
     if (r.hasAudio) {
@@ -414,6 +436,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (!r2) return send(400, { error: 'الفيديو ده تفاصيله كتير، مش بيتحول لملصق بحجم مسموح. جرب فيديو أبسط.' })
       }
+      pendingWaveform = r2.waveform || null
       const usedSeconds = Math.round(r2.seconds)
       const trimmed = willTrim || usedSeconds < Math.round(Number(d.duration || 0))
       const sticker = await fs.readFile(r2.webpPath)
