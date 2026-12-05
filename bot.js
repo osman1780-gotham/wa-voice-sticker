@@ -350,7 +350,7 @@ const server = http.createServer(async (req, res) => {
       return send(504, { error: 'مش قادر أوصل لتيك توك دلوقتي. جرب تاني بعد شوية.' })
     }
     if (!d) return send(502, { error: 'تيك توك رفض الطلب ده دلوقتي. جرب لينك تاني أو بعد شوية.' })
-    if (Number(d.duration || 0) > MAX_SECONDS + 0.5) return send(400, { error: 'الفيديو أطول من ٨ ثواني، والملصق بياخد أول ٨ ثواني بس. قصّه وابعت اللينك تاني.' })
+    const willTrim = Number(d.duration || 0) > MAX_SECONDS + 0.5
     if (Number(d.size || 0) > MAX_VIDEO_BYTES) return send(400, { error: 'الفيديو أكبر من ٤٨ ميجا. جرب فيديو أصغر.' })
     let playUrl = null
     try { playUrl = new URL(d.hdplay || d.play || d.wmplay || '') } catch {}
@@ -373,7 +373,7 @@ const server = http.createServer(async (req, res) => {
       await fs.writeFile(inputPath, Buffer.concat(chunks))
       const r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS })
       const sticker = await fs.readFile(r2.webpPath)
-      if (canDry) return send(200, { ok: true, dry: true, seconds: Math.round(r2.seconds), kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio })
+      if (canDry) return send(200, { ok: true, dry: true, seconds: Math.round(r2.seconds), kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, trimmed: willTrim })
       const jid = jidNormalizedUser(u.sock.user.id)
       assertSelf(u, jid)
       if (r2.hasAudio) {
@@ -384,7 +384,7 @@ const server = http.createServer(async (req, res) => {
       }
       log('sent sticker from page', JSON.stringify({ number: u.number.slice(-3), seconds: r2.seconds, bytes: r2.bytes, audio: r2.hasAudio }))
       pushEvent('ok', 'ملصق من لينك لـ ' + mask(u.number) + ': ' + Math.round(r2.bytes / 1024) + ' كيلو')
-      return send(200, { ok: true, seconds: Math.round(r2.seconds), kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio })
+      return send(200, { ok: true, seconds: Math.round(r2.seconds), kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, trimmed: willTrim })
     } catch (e) {
       log('tiktok sticker failed', e && e.message)
       return send(500, { error: 'حصلت مشكلة وأنا بجهز الملصق. جرب تاني.' })
