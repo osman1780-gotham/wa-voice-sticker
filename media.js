@@ -61,6 +61,22 @@ export async function waveformFromFile(file, bars = 64) {
   return Uint8Array.from(levels.map(v => Math.round((v / peak) * 100)))
 }
 
+// Exact animation length of a WebP, summed from its ANMF frame durations.
+export function webpDurationMs(buffer) {
+  if (!buffer || buffer.length < 12) return 0
+  if (buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WEBP') return 0
+  let pos = 12
+  let ms = 0
+  while (pos + 8 <= buffer.length) {
+    const type = buffer.toString('ascii', pos, pos + 4)
+    const size = buffer.readUInt32LE(pos + 4)
+    const data = pos + 8
+    if (type === 'ANMF' && data + 15 <= buffer.length) ms += buffer.readUIntLE(data + 12, 3)
+    pos = data + size + (size & 1)
+  }
+  return ms
+}
+
 export async function makeSoundSticker({ inputPath, outDir, maxSeconds = 8, maxBytes = 500 * 1024, audioPath = null }) {
   await fs.mkdir(outDir, { recursive: true })
   const info = await probe(inputPath)
@@ -88,14 +104,23 @@ export async function makeSoundSticker({ inputPath, outDir, maxSeconds = 8, maxB
   }
 
   let audioBytes = 0
+  // WhatsApp plays the sticker's sound only when the audio is exactly as long as the
+  // animation, so measure the WebP and pad/trim the audio to that length.
+  const animMs = webpDurationMs(await fs.readFile(webpPath))
+  const animSeconds = animMs > 0 ? animMs / 1000 : seconds
   if (hasAudio) {
-    await run(FFMPEG(), ['-t', String(seconds), '-i', audioSrc, '-vn', '-c:a', 'libopus',
-      '-b:a', '24k', '-ac', '1', '-ar', '48000', '-f', 'ogg', oggPath])
+    const wavPath = path.join(outDir, 'sound.wav')
+    const dur = animSeconds.toFixed(3)
+    await run(FFMPEG(), ['-t', dur, '-i', audioSrc, '-vn', '-map', '0:a:0',
+      '-af', `aresample=48000:first_pts=0,apad=whole_dur=${dur}`,
+      '-ac', '1', '-c:a', 'pcm_s16le', wavPath])
+    await run(FFMPEG(), ['-i', wavPath, '-c:a', 'libopus', '-b:a', '24k',
+      '-map_metadata', '-1', '-f', 'ogg', oggPath])
     audioBytes = (await fs.stat(oggPath)).size
   }
   const waveform = hasAudio ? await waveformFromFile(oggPath) : null
   return {
-    webpPath, oggPath: hasAudio ? oggPath : null, seconds, hasAudio, waveform,
+    webpPath, oggPath: hasAudio ? oggPath : null, seconds: animSeconds, hasAudio, waveform,
     bytes: used.bytes, fps: used.fps, q: used.q, audioBytes
   }
 }
