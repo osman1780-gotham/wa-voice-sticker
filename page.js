@@ -30,7 +30,7 @@ footer{color:var(--dim);font-size:12px;text-align:center;margin:18px 0 8px}
 <body>
 <div class="wrap">
   <h1>ستيكر بصوت</h1>
-  <p class="lead">ابعت أي فيديو في شات «رسالة لنفسك» على واتساب، وهي راجعة لك ملصق متحرك بصوته الأصلي.</p>
+  <p class="lead">اربط رقمك مرة واحدة، وبعدها أي فيديو تبعته في شات «رسالة لنفسك» على واتساب يرجعلك ملصق متحرك بصوته الأصلي. أي حد يقدر يربط رقمه.</p>
 
   <div class="card">
     <div id="status" class="pill">جاري التحقق…</div>
@@ -59,23 +59,20 @@ footer{color:var(--dim);font-size:12px;text-align:center;margin:18px 0 8px}
     <label>بعد الربط</label>
     <p class="lead" style="margin:0">افتح شات «رسالة لنفسك» وابعت فيديو. أول ٨ ثواني منه هي اللي بتتحول، عشان الملصق يفضل صغير وسريع.</p>
   </div>
-  <footer>البوت ده مش تابع لواتساب رسميًا.</footer>
+  <footer>البوت ده مش تابع لواتساب رسميًا، وكل واحد بيربط رقمه هنا بيعرّض رقمه لخطر الحظر من واتساب. استخدمه على مسؤوليتك.</footer>
 </div>
 <script>
-const TOKEN = new URLSearchParams(location.search).get('t') || ''
-const H = TOKEN ? { 'x-control-token': TOKEN } : {}
 const $ = (id) => document.getElementById(id)
 const show = (id, on) => $(id).classList.toggle('hide', !on)
 let busy = false
 
 async function refresh() {
   try {
-    const r = await fetch('/api/status', { cache: 'no-store', headers: H })
-    const j = await r.json()
+    const r = await fetch('/api/status', { cache: 'no-store' })
+    if (!r.ok) throw new Error('bad status')
     const el = $('status')
-    if (j.paired) { el.textContent = 'متصل ✅'; el.className = 'pill ok'; show('pairBox', false) }
-    else { el.textContent = j.connection === 'open' ? 'جاهز للربط' : 'جاري التجهيز…'; el.className = 'pill' }
-  } catch { $('status').textContent = 'مش قادر أوصل للسيرفر' }
+    el.textContent = 'البوت شغال ✅'; el.className = 'pill ok'
+  } catch { $('status').textContent = 'مش قادر أوصل للسيرفر'; $('status').className = 'pill' }
 }
 
 $('go').addEventListener('click', async () => {
@@ -85,7 +82,7 @@ $('go').addEventListener('click', async () => {
   if (number.length < 8) { $('err').textContent = 'اكتب الرقم بالكود الدولي، مثال 201234567890'; show('err', true); return }
   busy = true; $('go').disabled = true; $('go').textContent = 'بجهز الكود…'
   try {
-    const r = await fetch('/api/pair', { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify({ number }) })
+    const r = await fetch('/api/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number }) })
     const j = await r.json()
     if (j.code) { $('code').textContent = j.code.replace(/(\\d{4})(\\d{4})/, '$1-$2'); show('codeBox', true); show('steps', true) }
     else { $('err').textContent = j.error || 'حصلت مشكلة، جرب تاني'; show('err', true) }
