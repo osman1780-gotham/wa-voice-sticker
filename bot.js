@@ -55,7 +55,11 @@ const tokenOk = (value) => {
 const cookieOf = (req, name) => {
   for (const part of String(req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=')
-    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim())
+    if (i > 0 && part.slice(0, i).trim() === name) {
+      const raw = part.slice(i + 1).trim()
+      // cookie values are attacker-controlled: a stray % used to throw URIError and kill the process
+      try { return decodeURIComponent(raw) } catch { return raw }
+    }
   }
   return ''
 }
@@ -316,6 +320,8 @@ const ipHits = new Map()
 const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown'
 const ipAllowed = (key, max, windowMs) => {
   const now = Date.now()
+  // keep the limiter's own memory bounded even under a flood of distinct addresses
+  if (ipHits.size > 5000) { let n = 0; for (const k of ipHits.keys()) { ipHits.delete(k); if (++n > 1000) break } }
   const arr = (ipHits.get(key) || []).filter(t => now - t < windowMs)
   if (arr.length >= max) { ipHits.set(key, arr); return false }
   arr.push(now); ipHits.set(key, arr); return true
@@ -331,7 +337,7 @@ const MAX_PENDING = Number(process.env.MAX_PENDING || 3)
 const pendingCount = () => [...users.values()].filter(u => !u.registered).length
 
 // ---- control server: public page + pairing, health, owner-only status ----
-const server = http.createServer(async (req, res) => {
+const handleRequest = async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
   const send = (code, body, type = 'application/json') => {
     res.writeHead(code, {
@@ -485,6 +491,8 @@ const server = http.createServer(async (req, res) => {
     }
   }
   if (url.pathname === '/api/status') {
+    // the page only needs to know the bot is up; the counts are for the owner
+    if (!authed(req, url)) return send(200, { ok: true })
     return send(200, { users: registeredCount(), connected: connectedCount() })
   }
   if (url.pathname === '/api/pair' && req.method === 'POST') {
@@ -546,7 +554,19 @@ const server = http.createServer(async (req, res) => {
     })
   }
   return send(404, { error: 'not found' })
+}
+// one bad request must never take the bot down: anything unexpected becomes a 500
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch((e) => {
+    log('request failed', String(e?.message || e).slice(0, 200))
+    try {
+      res.writeHead(500, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      res.end('{"error":"server error"}')
+    } catch {}
+  })
 })
+server.requestTimeout = 60000
+server.headersTimeout = 20000
 
 server.listen(PORT, () => log('control server on', PORT))
 
