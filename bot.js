@@ -1,4 +1,5 @@
 import http from 'node:http'
+import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -47,7 +48,11 @@ function pushEvent(level, text) {
   if (events.length > 500) events.shift()
 }
 
-const authed = (req, url) => Boolean(TOKEN) && (url.searchParams.get('t') === TOKEN || req.headers['x-control-token'] === TOKEN)
+const tokenOk = (value) => {
+  if (!TOKEN || typeof value !== 'string' || value.length !== TOKEN.length) return false
+  try { return crypto.timingSafeEqual(Buffer.from(value), Buffer.from(TOKEN)) } catch { return false }
+}
+const authed = (req, url) => tokenOk(url.searchParams.get('t') || '') || tokenOk(req.headers['x-control-token'] || '')
 
 // one record per linked (or linking) number
 // { number, dir, sock, selfIds:Set, gen, wantPair, code, codeAt, lastPairAt, pairTimes:[], registered, connection, lastError, reconnectTimer }
@@ -301,7 +306,14 @@ function pairAllowed(number) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
   const send = (code, body, type = 'application/json') => {
-    res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' })
+    res.writeHead(code, {
+      'content-type': type,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-frame-options': 'DENY',
+      'strict-transport-security': 'max-age=31536000; includeSubDomains'
+    })
     res.end(typeof body === 'string' ? body : JSON.stringify(body))
   }
   if (url.pathname === '/health') return send(200, 'ok', 'text/plain')
@@ -338,7 +350,7 @@ const server = http.createServer(async (req, res) => {
     let number = ''
     let dry = false
     try { const b = JSON.parse(raw || '{}'); link = String(b.url || '').trim(); number = String(b.number || '').replace(/\D/g, ''); dry = !!b.dry } catch {}
-    const canDry = !!(dry && TOKEN && req.headers['x-control-token'] === TOKEN)
+    const canDry = !!(dry && tokenOk(req.headers['x-control-token'] || ''))
     if (!/^https?:\/\/([a-z0-9-]+\.)*(tiktok\.com|tiktokv\.com)\//i.test(link)) return send(400, { error: 'حط لينك تيك توك صحيح.' })
     if (!canDry && (number.length < 8 || number.length > 15)) return send(400, { error: 'اكتب رقمك في خانة الربط فوق الأول.' })
     const key = resolveNumber(number)
