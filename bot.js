@@ -16,8 +16,9 @@ import { page } from './page.js'
 import ffmpegStatic from 'ffmpeg-static'
 import ffprobeStatic from 'ffprobe-static'
 
-if (!process.env.FFMPEG_PATH) process.env.FFMPEG_PATH = ffmpegStatic
-if (!process.env.FFPROBE_PATH) process.env.FFPROBE_PATH = ffprobeStatic.path
+import { existsSync } from 'node:fs'
+if (!process.env.FFMPEG_PATH && ffmpegStatic && existsSync(ffmpegStatic)) process.env.FFMPEG_PATH = ffmpegStatic
+if (!process.env.FFPROBE_PATH && ffprobeStatic?.path && existsSync(ffprobeStatic.path)) process.env.FFPROBE_PATH = ffprobeStatic.path
 
 const PORT = Number(process.env.PORT || 3000)
 const TOKEN = process.env.CONTROL_TOKEN || ''
