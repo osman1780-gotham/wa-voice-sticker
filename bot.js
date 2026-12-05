@@ -317,10 +317,19 @@ const server = http.createServer(async (req, res) => {
     if (arr.length >= 12) return false
     arr.push(now); ttHits.set(number, arr); return true
   }
+  // Accepts the number in any reasonable shape: exact key, or a local form that
+  // ends with the same digits (e.g. 01559077557 vs 201559077557). Only when unambiguous.
+  const resolveNumber = (digits) => {
+    if (!digits) return null
+    if (users.has(digits)) return digits
+    const cands = [...users.keys()].filter(k => k.length >= 9 && (k.endsWith(digits) || digits.endsWith(k)))
+    return cands.length === 1 ? cands[0] : null
+  }
   if (url.pathname === '/api/session' && req.method === 'GET') {
     const number = String(url.searchParams.get('number') || '').replace(/\D/g, '')
-    const u = users.get(number)
-    return send(200, { paired: !!(u && u.registered), connected: !!(u && u.connection === 'open' && u.sock) })
+    const key = resolveNumber(number)
+    const u = key ? users.get(key) : null
+    return send(200, { paired: !!(u && u.registered), connected: !!(u && u.connection === 'open' && u.sock), number: key || null })
   }
   if (url.pathname === '/api/sticker' && req.method === 'POST') {
     let raw = ''
@@ -332,7 +341,8 @@ const server = http.createServer(async (req, res) => {
     const canDry = !!(dry && TOKEN && req.headers['x-control-token'] === TOKEN)
     if (!/^https?:\/\/([a-z0-9-]+\.)*(tiktok\.com|tiktokv\.com)\//i.test(link)) return send(400, { error: 'حط لينك تيك توك صحيح.' })
     if (!canDry && (number.length < 8 || number.length > 15)) return send(400, { error: 'اكتب رقمك في خانة الربط فوق الأول.' })
-    const u = users.get(number)
+    const key = resolveNumber(number)
+    const u = key ? users.get(key) : null
     if (!canDry) {
       if (!u || !u.registered) return send(409, { error: 'الرقم ده مش مربوط لسه. اربط رقمك من خطوات الربط فوق، وبعدها ارجع هنا.' })
       if (u.connection !== 'open' || !u.sock) return send(409, { error: 'الرقم مربوط بس مش متصل دلوقتي. افتح واتساب من الموبايل واستنى ثانية وجرب تاني.' })
@@ -414,8 +424,13 @@ const server = http.createServer(async (req, res) => {
     let number = ''
     try { number = String(JSON.parse(raw || '{}').number || '').replace(/\D/g, '') } catch {}
     if (number.length < 8 || number.length > 15) return send(400, { error: 'اكتب الرقم بالكود الدولي، مثال 201234567890' })
-    const existing = users.get(number)
-    if (existing?.registered) return send(200, { already: true })
+    if (/^0/.test(number)) return send(400, { error: 'اكتب الرقم بالكود الدولي من غير ٠ في الأول، مثال 201559077557.' })
+    const key0 = resolveNumber(number)
+    const existing = key0 ? users.get(key0) : null
+    if (existing?.registered) {
+      log('pair asked for an already-paired number', mask(existing.number))
+      return send(200, { already: true, connected: existing.connection === 'open', number: existing.number })
+    }
     if (!existing && registeredCount() >= MAX_USERS) {
       return send(429, { error: 'الخدمة كاملة دلوقتي. جرب تاني بعد شوية.' })
     }
