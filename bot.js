@@ -371,9 +371,22 @@ const server = http.createServer(async (req, res) => {
       await fs.mkdir(dir, { recursive: true })
       const inputPath = path.join(dir, 'in.mp4')
       await fs.writeFile(inputPath, Buffer.concat(chunks))
-      const r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS })
+      let r2 = null
+      try {
+        r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS })
+      } catch (e1) {
+        if (!/even at lowest quality/.test(String(e1 && e1.message))) throw e1
+        for (const s of [5, 3]) {
+          try { r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: s }); break } catch (e2) {
+            if (!/even at lowest quality/.test(String(e2 && e2.message))) throw e2
+          }
+        }
+        if (!r2) return send(400, { error: 'الفيديو ده تفاصيله كتير، مش بيتحول لملصق بحجم مسموح. جرب فيديو أبسط.' })
+      }
+      const usedSeconds = Math.round(r2.seconds)
+      const trimmed = willTrim || usedSeconds < Math.round(Number(d.duration || 0))
       const sticker = await fs.readFile(r2.webpPath)
-      if (canDry) return send(200, { ok: true, dry: true, seconds: Math.round(r2.seconds), kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, trimmed: willTrim })
+      if (canDry) return send(200, { ok: true, dry: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, trimmed })
       const jid = jidNormalizedUser(u.sock.user.id)
       assertSelf(u, jid)
       if (r2.hasAudio) {
@@ -384,10 +397,10 @@ const server = http.createServer(async (req, res) => {
       }
       log('sent sticker from page', JSON.stringify({ number: u.number.slice(-3), seconds: r2.seconds, bytes: r2.bytes, audio: r2.hasAudio }))
       pushEvent('ok', 'ملصق من لينك لـ ' + mask(u.number) + ': ' + Math.round(r2.bytes / 1024) + ' كيلو')
-      return send(200, { ok: true, seconds: Math.round(r2.seconds), kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, trimmed: willTrim })
+      return send(200, { ok: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, trimmed })
     } catch (e) {
       log('tiktok sticker failed', e && e.message)
-      return send(500, { error: 'حصلت مشكلة وأنا بجهز الملصق. جرب تاني.' })
+      return send(500, canDry ? { error: 'حصلت مشكلة وأنا بجهز الملصق. جرب تاني.', detail: String(e && e.message).slice(0, 160) } : { error: 'حصلت مشكلة وأنا بجهز الملصق. جرب تاني.' })
     } finally {
       try { await fs.rm(dir, { recursive: true, force: true }) } catch {}
     }
