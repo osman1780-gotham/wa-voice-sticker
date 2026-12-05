@@ -348,6 +348,118 @@ const MAX_PENDING = Number(process.env.MAX_PENDING || 3)
 const pendingCount = () => [...users.values()].filter(u => !u.registered).length
 
 // ---- control server: public page + pairing, health, owner-only status ----
+const selfTestPage = () => `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>فحص الحماية</title>
+<style>
+:root{--bg:#0b1220;--card:#151c2c;--line:#243049;--txt:#eaf0ff;--dim:#93a0bd;--ok:#25d366;--err:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 50% -10%,#1b2748,#0b1220 60%);color:var(--txt);font:16px/1.7 -apple-system,"Segoe UI",Tahoma,Arial,sans-serif;padding:18px}
+.wrap{max-width:620px;margin:0 auto}
+h1{font-size:22px;margin:10px 0 6px}
+.sub{color:var(--dim);font-size:14px;margin:0 0 16px}
+.row{display:flex;gap:12px;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:10px}
+.ic{width:26px;height:26px;border-radius:50%;flex:0 0 auto;display:grid;place-items:center;font-weight:700;font-size:15px;background:#26314a;color:var(--dim)}
+.ic.ok{background:rgba(37,211,102,.16);color:var(--ok)}
+.ic.err{background:rgba(248,81,73,.16);color:var(--err)}
+.t{font-weight:600;margin:0}
+.d{color:var(--dim);font-size:14px;margin:2px 0 0}
+.foot{color:var(--dim);font-size:14px;text-align:center;margin:16px 0 4px}
+</style>
+</head>
+<body><div class="wrap">
+<h1>فحص الحماية</h1>
+<p class="sub">كل سطر بيجرب حاجة على السيرفر الحقيقي وبيقولهالك بالنتيجة. مفيش حاجة بتتغير ومفيش أي رسالة بتتبعت.</p>
+<div id="list"></div>
+<div class="foot" id="foot">بيفحص…</div>
+</div>
+<script>
+var list = document.getElementById('list'), foot = document.getElementById('foot');
+var passed = 0, total = 0;
+function mkRow(title) {
+  var d = document.createElement('div'); d.className = 'row';
+  var ic = document.createElement('div'); ic.className = 'ic'; ic.textContent = '…';
+  var box = document.createElement('div');
+  var t = document.createElement('p'); t.className = 't'; t.textContent = title;
+  var p = document.createElement('p'); p.className = 'd'; p.textContent = 'بيفحص…';
+  box.appendChild(t); box.appendChild(p); d.appendChild(ic); d.appendChild(box); list.appendChild(d);
+  return { ic: ic, p: p };
+}
+function done(r, ok, text) {
+  r.ic.className = 'ic ' + (ok ? 'ok' : 'err');
+  r.ic.textContent = ok ? '✓' : '✕';
+  r.p.textContent = text;
+  total++; if (ok) passed++;
+  foot.textContent = passed + ' من ' + total + ' تمام';
+  return ok;
+}
+function J(u, o) {
+  return fetch(u, o).then(function (r) {
+    return r.text().then(function (t) {
+      var b = null; try { b = JSON.parse(t); } catch (e) {}
+      return { s: r.status, b: b, h: r.headers };
+    });
+  }).catch(function (e) { return { s: 0, b: null, h: null }; });
+}
+(async function () {
+  var who = await J('/api/whoami');
+  var owner = !!(who.b && who.b.owner);
+
+  var r1 = mkRow('طلب فيه كوكي مشوّه (اللي كان بيوقّف البوت)');
+  if (!owner) {
+    document.cookie = 'bs=%zz; Path=/';
+    var bad = await J('/status');
+    document.cookie = 'bs=; Max-Age=0; Path=/';
+    var heal = await J('/health');
+    var ok1 = bad.s === 401 && heal.s === 200;
+    done(r1, ok1, ok1 ? 'الطلب المشوّه رجع 401 والسيرفر فضل شغال بعده (الصحة 200).' : 'الطلب رجع ' + bad.s + ' والصحة ' + heal.s + '.');
+  } else {
+    var pr = await J('/api/selftest/probe?value=%25zz');
+    var heal2 = await J('/health');
+    var ok1b = pr.s === 200 && pr.b && pr.b.ok === true && heal2.s === 200;
+    done(r1, ok1b, ok1b ? 'المتصفح ده متفعّل بكودك، فجرّبنا نفس الدالة بقيمة مشوّهة من غير ما نلمس الكوكي بتاعك، والسيرفر فضل شغال.' : 'الرد كان ' + pr.s + ' والصحة ' + heal2.s + '.');
+  }
+
+  var r2 = mkRow('حد يعرف رقم مش بتاعه يبعت ملصق');
+  var st = await J('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://vt.tiktok.com/ZSsWHn4dc/', number: '201000000000' }) });
+  var ok2 = st.s === 409;
+  done(r2, ok2, ok2 ? 'رقم مش مربوط اترفض (409) ومفيش أي ملصق اتبعت.' : 'الرد كان ' + st.s + '، يعني الطلب عدّي.');
+
+  var r3 = mkRow('لينك مش بتاع تيك توك');
+  var bu = await J('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://evil.example/x', number: '201000000000' }) });
+  var ok3 = bu.s === 400;
+  done(r3, ok3, ok3 ? 'اللينك الغريب اترفض قبل أي تنزيل.' : 'الرد كان ' + bu.s + '.');
+
+  var r4 = mkRow('أرقام المستخدمين مش ظاهرة لأي زائر');
+  var ss = await J('/api/status');
+  var ok4 = ss.s === 200 && ss.b && !('users' in ss.b);
+  done(r4, ok4, ok4 ? 'الزائر العادي بياخد رد فاضي من غير عدد المستخدمين.' : 'الرد فيه بيانات زيادة.');
+
+  var r5 = mkRow('السجل وصفحة التحكم مقفولين من غير الكود');
+  var a1 = await J('/api/logs'), a2 = await J('/logs');
+  var ok5 = a1.s === 401 && a2.s === 401;
+  done(r5, ok5, ok5 ? 'الاتنين رجعوا 401 من غير الكود.' : 'الردود كانت ' + a1.s + ' و ' + a2.s + '.');
+
+  var r6 = mkRow('محاولة الوصول لملفات السيرفر');
+  var t1 = await J('/%2e%2e%2fbot.js'), t2 = await J('/..%2f..%2fetc%2fpasswd');
+  var ok6 = t1.s !== 200 && t2.s !== 200;
+  done(r6, ok6, ok6 ? 'المحاولات اترفضت (' + t1.s + ' و ' + t2.s + ') ومفيش أي ملف رجع.' : 'فيه ملف رجع 200.');
+
+  var r7 = mkRow('هيدرز الحماية على الصفحات');
+  var hp = await J('/');
+  var xf = hp.h ? (hp.h.get('x-frame-options') || '') : '';
+  var nx = hp.h ? (hp.h.get('x-content-type-options') || '') : '';
+  var ok7 = xf.toUpperCase().indexOf('DENY') >= 0 && nx.toLowerCase().indexOf('nosniff') >= 0;
+  done(r7, ok7, ok7 ? 'الصفحة بتمنع إن حد يحطها في إطار وبتقفل تخمين نوع الملف.' : 'الهيدرز ناقصة.');
+
+  foot.textContent = passed + ' من ' + total + ' تمام' + (passed === total ? ' ✅' : '');
+})();
+</script>
+</body></html>`
+
 const handleRequest = async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
   const send = (code, body, type = 'application/json') => {
@@ -551,6 +663,20 @@ const handleRequest = async (req, res) => {
     if (code && fresh) res.setHeader('set-cookie', 'bsk=' + stickerKey(fresh) + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000')
     if (!code) return send(504, { error: 'السيرفر مش قادر يطلع كود دلوقتي. جرب تاني بعد شوية.' })
     return send(200, { code })
+  }
+  if (url.pathname === '/api/whoami') {
+    return send(200, { owner: authed(req, url) })
+  }
+  // runs the real cookie reader on a hostile value, so the page can prove it no longer throws
+  if (url.pathname === '/api/selftest/probe') {
+    const raw = String(url.searchParams.get('value') || '%')
+    let threw = false
+    let out = ''
+    try { out = cookieOf({ headers: { cookie: 'bs=' + raw } }, 'bs') } catch { threw = true }
+    return send(200, { ok: !threw, threw, value: String(out).slice(0, 20) })
+  }
+  if (req.method === 'GET' && url.pathname === '/selftest') {
+    return send(200, selfTestPage(), 'text/html; charset=utf-8')
   }
   if (!authed(req, url)) return send(401, { error: 'unauthorized' })
   if (req.method === 'GET' && (url.pathname === '/logs' || url.pathname === '/logs/')) {
