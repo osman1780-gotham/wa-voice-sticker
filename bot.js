@@ -100,10 +100,18 @@ async function handleVideo(msg) {
       await sendText('الفيديو كبير أوي. ابعت واحد أصغر من ٤٨ ميجا.')
       return
     }
-    const buf = await downloadMediaMessage(msg, 'buffer', {}, {
+    const dl = (t) => downloadMediaMessage(msg, 'buffer', { timeout: t }, {
       logger,
-      reuploadRequest: sock.updateMediaMessage
+      reuploadRequest: sock.updateMediaMessage,
+      timeout: t
     })
+    let buf
+    try {
+      buf = await dl(180000)
+    } catch (e) {
+      log('download retry after', String(e?.message || e).slice(0, 120))
+      buf = await dl(300000)
+    }
     if (!buf || buf.length > MAX_VIDEO_BYTES) {
       await sendText('مش عارف أنزّل الفيديو ده. جرب تبعتو تاني.')
       return
