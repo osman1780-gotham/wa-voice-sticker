@@ -299,6 +299,7 @@ $('ttgo').addEventListener('click', async function () {
       if (j.trimmed) msg += ' — أول ' + (j.seconds || 8) + ' ثواني من الفيديو'
       else if (j.seconds) msg += ' (' + j.seconds + ' ثانية)'
       if (j.audio) msg += '، بصوت'
+      else msg += ' — الفيديو ده مفيهوش صوت، فالملصق ساكت'
       $('ttokText').textContent = msg + '.'
       show('ttok', true)
     } else {
