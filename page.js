@@ -62,13 +62,15 @@ footer{color:var(--dim);font-size:12px;text-align:center;margin:18px 0 8px}
   <footer>البوت ده مش تابع لواتساب رسميًا.</footer>
 </div>
 <script>
+const TOKEN = new URLSearchParams(location.search).get('t') || ''
+const H = TOKEN ? { 'x-control-token': TOKEN } : {}
 const $ = (id) => document.getElementById(id)
 const show = (id, on) => $(id).classList.toggle('hide', !on)
 let busy = false
 
 async function refresh() {
   try {
-    const r = await fetch('/api/status', { cache: 'no-store' })
+    const r = await fetch('/api/status', { cache: 'no-store', headers: H })
     const j = await r.json()
     const el = $('status')
     if (j.paired) { el.textContent = 'متصل ✅'; el.className = 'pill ok'; show('pairBox', false) }
@@ -83,7 +85,7 @@ $('go').addEventListener('click', async () => {
   if (number.length < 8) { $('err').textContent = 'اكتب الرقم بالكود الدولي، مثال 201234567890'; show('err', true); return }
   busy = true; $('go').disabled = true; $('go').textContent = 'بجهز الكود…'
   try {
-    const r = await fetch('/api/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number }) })
+    const r = await fetch('/api/pair', { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify({ number }) })
     const j = await r.json()
     if (j.code) { $('code').textContent = j.code.replace(/(\\d{4})(\\d{4})/, '$1-$2'); show('codeBox', true); show('steps', true) }
     else { $('err').textContent = j.error || 'حصلت مشكلة، جرب تاني'; show('err', true) }
