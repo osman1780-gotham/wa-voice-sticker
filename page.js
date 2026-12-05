@@ -51,7 +51,12 @@ a{color:var(--lilac)}
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(37,211,102,.5)}70%{box-shadow:0 0 0 9px rgba(37,211,102,0)}100%{box-shadow:0 0 0 0 rgba(37,211,102,0)}}
 
 /* hero */
-.hero{max-width:640px;margin-bottom:clamp(22px,4vw,34px)}
+.hero{display:grid;grid-template-columns:1fr auto;align-items:center;gap:clamp(12px,3vw,28px);margin-bottom:clamp(22px,4vw,34px)}
+.heroText{max-width:640px}
+.stickerArt{width:clamp(130px,17vw,188px);height:auto;animation:float 6.5s ease-in-out infinite;filter:drop-shadow(0 18px 30px rgba(6,4,40,.45))}
+@keyframes float{50%{transform:translateY(-9px)}}
+@media (max-width:640px){.stickerArt{display:none}}
+@media (prefers-reduced-motion:reduce){.stickerArt{animation:none}}
 h1{font-family:var(--font-display);font-weight:400;font-size:clamp(30px,5.2vw,52px);line-height:1.18;margin:0 0 12px;color:var(--text)}
 h1 em{font-style:normal;color:var(--yellow)}
 .lead{color:var(--text-dim);font-size:clamp(14.5px,1.6vw,17px);margin:0}
@@ -64,6 +69,7 @@ h1 em{font-style:normal;color:var(--yellow)}
 /* paper cards */
 .paper{background:var(--paper);color:var(--paper-ink);border-radius:var(--r-l);padding:clamp(20px,3vw,30px);box-shadow:0 26px 60px rgba(6,4,40,.42);position:relative}
 .paper.soft{background:var(--paper-2);box-shadow:0 18px 44px rgba(6,4,40,.34)}
+.paper.main::after{content:"";position:absolute;inset-inline-start:0;top:0;width:58px;height:58px;background:var(--ink);clip-path:polygon(0 0,100% 0,0 100%);opacity:.05}
 .paper h2{font-family:var(--font-display);font-weight:400;font-size:clamp(22px,2.6vw,28px);margin:0 0 14px;color:var(--paper-ink)}
 .paper p{margin:0;color:var(--paper-dim)}
 .label{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;letter-spacing:.2px;color:var(--paper-dim);text-transform:none;margin-bottom:12px}
@@ -136,12 +142,25 @@ footer{margin-top:clamp(24px,4vw,40px);color:rgba(246,243,255,.5);font-size:12.5
   </header>
 
   <section class="hero fade">
-    <h1>ابعت فيديو لنفسك،<br>يرجعلك ملصق <em>بصوته</em>.</h1>
-    <p class="lead">اربط رقمك مرة واحدة، وبعدها أي فيديو تبعته في شات «رسالة لنفسك» على واتساب يرجعلك ملصق متحرك بصوته الأصلي. أي حد يقدر يربط رقمه.</p>
+    <div class="heroText">
+      <h1>ابعت فيديو لنفسك،<br>يرجعلك ملصق <em>بصوته</em>.</h1>
+      <p class="lead">اربط رقمك مرة واحدة، وبعدها أي فيديو تبعته في شات «رسالة لنفسك» على واتساب يرجعلك ملصق متحرك بصوته الأصلي. أي حد يقدر يربط رقمه.</p>
+    </div>
+    <svg class="stickerArt" viewBox="0 0 200 200" aria-hidden="true">
+      <defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9a6c"/><stop offset="1" stop-color="#ff5a6e"/></linearGradient></defs>
+      <rect x="26" y="16" width="148" height="148" rx="44" fill="url(#g1)" stroke="#fff9ef" stroke-width="6" transform="rotate(-6 100 90)"/>
+      <circle cx="100" cy="76" r="37" fill="#ffd23f"/>
+      <circle cx="87" cy="69" r="5.5" fill="#1a1745"/>
+      <circle cx="113" cy="69" r="5.5" fill="#1a1745"/>
+      <path d="M84 86c6 7 26 7 32 0" stroke="#1a1745" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+      <g fill="#fff9ef"><rect x="72" y="140" width="7" height="11" rx="3.5"/><rect x="88" y="132" width="7" height="19" rx="3.5"/><rect x="104" y="124" width="7" height="27" rx="3.5"/><rect x="120" y="134" width="7" height="17" rx="3.5"/></g>
+      <circle cx="156" cy="148" r="23" fill="#fff9ef"/>
+      <path d="M150 140v16l13-8-13-8z" fill="#25d366"/>
+    </svg>
   </section>
 
   <div class="grid">
-    <div class="paper fade d1">
+    <div class="paper main fade d1">
       <h2>نصّب البوت على رقمك</h2>
       <div class="chips" id="chips">
         <div class="chip on" id="chip1"><i>1</i><span>رقمك</span></div>
