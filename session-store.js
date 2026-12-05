@@ -45,8 +45,13 @@ export async function restoreSession(dir) {
     if (!body) return { restored: false, reason: 'backup empty' }
     const files = JSON.parse(decrypt(body))
     await fs.mkdir(dir, { recursive: true })
+    const root = path.resolve(dir)
     for (const [name, content] of Object.entries(files)) {
-      const p = path.join(dir, name)
+      // never let a name in the backup climb out of the session folder
+      const safe = String(name).replace(/\\/g, '/')
+      if (!safe || safe.includes('..') || safe.startsWith('/')) continue
+      const p = path.resolve(root, safe)
+      if (p !== root && !p.startsWith(root + path.sep)) continue
       await fs.mkdir(path.dirname(p), { recursive: true })
       await fs.writeFile(p, content)
     }
