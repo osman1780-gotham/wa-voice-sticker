@@ -308,6 +308,90 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
     return send(200, page({}), 'text/html; charset=utf-8')
   }
+  // ---- tiktok link -> sound sticker -> straight into the number's own self chat ----
+  const TT_CDN = /(^|\.)(tiktokcdn\.com|tiktokcdn-us\.com|tiktok\.com|tiktokv\.com|tikwm\.com)$/i
+  const ttHits = new Map()
+  const ttAllowed = (number) => {
+    const now = Date.now()
+    const arr = (ttHits.get(number) || []).filter(t => now - t < 3600 * 1000)
+    if (arr.length >= 12) return false
+    arr.push(now); ttHits.set(number, arr); return true
+  }
+  if (url.pathname === '/api/session' && req.method === 'GET') {
+    const number = String(url.searchParams.get('number') || '').replace(/\D/g, '')
+    const u = users.get(number)
+    return send(200, { paired: !!(u && u.registered), connected: !!(u && u.connection === 'open' && u.sock) })
+  }
+  if (url.pathname === '/api/sticker' && req.method === 'POST') {
+    let raw = ''
+    for await (const c of req) { raw += c; if (raw.length > 4000) break }
+    let link = ''
+    let number = ''
+    let dry = false
+    try { const b = JSON.parse(raw || '{}'); link = String(b.url || '').trim(); number = String(b.number || '').replace(/\D/g, ''); dry = !!b.dry } catch {}
+    const canDry = !!(dry && TOKEN && req.headers['x-control-token'] === TOKEN)
+    if (!/^https?:\/\/([a-z0-9-]+\.)*(tiktok\.com|tiktokv\.com)\//i.test(link)) return send(400, { error: 'حط لينك تيك توك صحيح.' })
+    if (!canDry && (number.length < 8 || number.length > 15)) return send(400, { error: 'اكتب رقمك في خانة الربط فوق الأول.' })
+    const u = users.get(number)
+    if (!canDry) {
+      if (!u || !u.registered) return send(409, { error: 'الرقم ده مش مربوط لسه. اربط رقمك من خطوات الربط فوق، وبعدها ارجع هنا.' })
+      if (u.connection !== 'open' || !u.sock) return send(409, { error: 'الرقم مربوط بس مش متصل دلوقتي. افتح واتساب من الموبايل واستنى ثانية وجرب تاني.' })
+      if (!ttAllowed(number)) return send(429, { error: 'طلبات كتير من الرقم ده. استنى شوية وجرب تاني.' })
+    }
+    let d = null
+    try {
+      const api = 'https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link)
+      const r = await fetch(api, { signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' } })
+      const j = await r.json().catch(() => null)
+      d = j && j.code === 0 ? j.data : null
+      if (!d) log('tiktok refused', link.slice(0, 60), j && j.msg)
+    } catch (e) {
+      log('tiktok api failed', e && e.message)
+      return send(504, { error: 'مش قادر أوصل لتيك توك دلوقتي. جرب تاني بعد شوية.' })
+    }
+    if (!d) return send(502, { error: 'تيك توك رفض الطلب ده دلوقتي. جرب لينك تاني أو بعد شوية.' })
+    if (Number(d.duration || 0) > MAX_SECONDS + 0.5) return send(400, { error: 'الفيديو أطول من ٨ ثواني، والملصق بياخد أول ٨ ثواني بس. قصّه وابعت اللينك تاني.' })
+    if (Number(d.size || 0) > MAX_VIDEO_BYTES) return send(400, { error: 'الفيديو أكبر من ٤٨ ميجا. جرب فيديو أصغر.' })
+    let playUrl = null
+    try { playUrl = new URL(d.hdplay || d.play || d.wmplay || '') } catch {}
+    if (!playUrl || playUrl.protocol !== 'https:' || !TT_CDN.test(playUrl.hostname)) return send(502, { error: 'تيك توك رفض الطلب ده دلوقتي. جرب لينك تاني أو بعد شوية.' })
+    const id = 'tt' + Date.now().toString(36)
+    const dir = path.join(WORK_DIR, (u ? u.number : 'dry') + '-' + id)
+    try {
+      const vr = await fetch(playUrl.toString(), { signal: AbortSignal.timeout(90000), headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://www.tiktok.com/' } })
+      if (!vr.ok || !vr.body) return send(502, { error: 'تيك توك رفض تنزيل الفيديو ده. جرب لينك تاني.' })
+      if (Number(vr.headers.get('content-length') || 0) > MAX_VIDEO_BYTES) return send(400, { error: 'الفيديو أكبر من ٤٨ ميجا. جرب فيديو أصغر.' })
+      const chunks = []
+      let total = 0
+      for await (const c of vr.body) {
+        total += c.length
+        if (total > MAX_VIDEO_BYTES) return send(400, { error: 'الفيديو أكبر من ٤٨ ميجا. جرب فيديو أصغر.' })
+        chunks.push(c)
+      }
+      await fs.mkdir(dir, { recursive: true })
+      const inputPath = path.join(dir, 'in.mp4')
+      await fs.writeFile(inputPath, Buffer.concat(chunks))
+      const r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS })
+      const sticker = await fs.readFile(r2.webpPath)
+      if (canDry) return send(200, { ok: true, dry: true, seconds: Math.round(r2.seconds), kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio })
+      const jid = jidNormalizedUser(u.sock.user.id)
+      assertSelf(u, jid)
+      if (r2.hasAudio) {
+        const audio = await fs.readFile(r2.oggPath)
+        await u.sock.sendSoundSticker(jid, { sticker, audio, mimetype: 'audio/ogg; codecs=opus', seconds: Math.round(r2.seconds), isAnimated: true })
+      } else {
+        await u.sock.sendMessage(jid, { sticker })
+      }
+      log('sent sticker from page', JSON.stringify({ number: u.number.slice(-3), seconds: r2.seconds, bytes: r2.bytes, audio: r2.hasAudio }))
+      pushEvent('ok', 'ملصق من لينك لـ ' + mask(u.number) + ': ' + Math.round(r2.bytes / 1024) + ' كيلو')
+      return send(200, { ok: true, seconds: Math.round(r2.seconds), kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio })
+    } catch (e) {
+      log('tiktok sticker failed', e && e.message)
+      return send(500, { error: 'حصلت مشكلة وأنا بجهز الملصق. جرب تاني.' })
+    } finally {
+      try { await fs.rm(dir, { recursive: true, force: true }) } catch {}
+    }
+  }
   if (url.pathname === '/api/status') {
     return send(200, { users: registeredCount(), connected: connectedCount() })
   }
