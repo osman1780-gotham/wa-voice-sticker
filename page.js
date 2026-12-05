@@ -289,7 +289,7 @@ $('ttgo').addEventListener('click', async function () {
     var j = await r.json()
     if (j.ok) {
       var msg = 'تم ✅ الملصق في شات «رسالة لنفسك»'
-      if (j.trimmed) msg += ' — أول ٨ ثواني من الفيديو'
+      if (j.trimmed) msg += ' — أول ' + (j.seconds || 8) + ' ثواني من الفيديو'
       else if (j.seconds) msg += ' (' + j.seconds + ' ثانية)'
       if (j.audio) msg += '، بصوت'
       $('ttokText').textContent = msg + '.'
