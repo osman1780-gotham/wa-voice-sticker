@@ -36,10 +36,12 @@ export async function probe(file) {
 const squareFilter = (fps, size = 512) =>
   `crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'(ih-min(iw,ih))/2',scale=${size}:${size}:flags=fast_bilinear,fps=${fps}`
 
-export async function makeSoundSticker({ inputPath, outDir, maxSeconds = 8, maxBytes = 500 * 1024 }) {
+export async function makeSoundSticker({ inputPath, outDir, maxSeconds = 8, maxBytes = 500 * 1024, audioPath = null }) {
   await fs.mkdir(outDir, { recursive: true })
   const info = await probe(inputPath)
   if (!info.hasVideo) throw new Error('no video stream')
+  const audioSrc = audioPath || inputPath
+  const hasAudio = audioPath ? !!(await probe(audioPath)).hasAudio : !!info.hasAudio
   const seconds = Math.max(0.6, Math.min(info.duration || maxSeconds, maxSeconds))
   const webpPath = path.join(outDir, 'sticker.webp')
   const oggPath = path.join(outDir, 'sound.ogg')
@@ -61,13 +63,13 @@ export async function makeSoundSticker({ inputPath, outDir, maxSeconds = 8, maxB
   }
 
   let audioBytes = 0
-  if (info.hasAudio) {
-    await run(FFMPEG(), ['-t', String(seconds), '-i', inputPath, '-vn', '-c:a', 'libopus',
+  if (hasAudio) {
+    await run(FFMPEG(), ['-t', String(seconds), '-i', audioSrc, '-vn', '-c:a', 'libopus',
       '-b:a', '24k', '-ac', '1', '-ar', '48000', '-f', 'ogg', oggPath])
     audioBytes = (await fs.stat(oggPath)).size
   }
   return {
-    webpPath, oggPath: info.hasAudio ? oggPath : null, seconds, hasAudio: info.hasAudio,
+    webpPath, oggPath: hasAudio ? oggPath : null, seconds, hasAudio,
     bytes: used.bytes, fps: used.fps, q: used.q, audioBytes
   }
 }
