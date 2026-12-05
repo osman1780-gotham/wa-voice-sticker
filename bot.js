@@ -426,11 +426,11 @@ const server = http.createServer(async (req, res) => {
       }
       let r2 = null
       try {
-        r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS, audioPath })
+        r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS, audioPath, maxBytes: 430 * 1024 })
       } catch (e1) {
         if (!/even at lowest quality/.test(String(e1 && e1.message))) throw e1
         for (const s of [5, 3]) {
-          try { r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: s, audioPath }); break } catch (e2) {
+          try { r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: s, audioPath, maxBytes: 430 * 1024 }); break } catch (e2) {
             if (!/even at lowest quality/.test(String(e2 && e2.message))) throw e2
           }
         }
