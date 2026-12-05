@@ -321,9 +321,13 @@ const server = http.createServer(async (req, res) => {
   // ends with the same digits (e.g. 01559077557 vs 201559077557). Only when unambiguous.
   const resolveNumber = (digits) => {
     if (!digits) return null
-    if (users.has(digits)) return digits
-    const cands = [...users.keys()].filter(k => k.length >= 9 && (k.endsWith(digits) || digits.endsWith(k)))
-    return cands.length === 1 ? cands[0] : null
+    const exact = users.get(digits)
+    if (exact && exact.registered) return digits
+    const live = [...users.entries()].filter(([k, v]) => v.registered && k.length >= 9 && (k.endsWith(digits) || digits.endsWith(k))).map(([k]) => k)
+    if (live.length === 1) return live[0]
+    if (exact) return digits
+    const any = [...users.keys()].filter(k => k.length >= 9 && (k.endsWith(digits) || digits.endsWith(k)))
+    return any.length === 1 ? any[0] : null
   }
   if (url.pathname === '/api/session' && req.method === 'GET') {
     const number = String(url.searchParams.get('number') || '').replace(/\D/g, '')
@@ -424,13 +428,13 @@ const server = http.createServer(async (req, res) => {
     let number = ''
     try { number = String(JSON.parse(raw || '{}').number || '').replace(/\D/g, '') } catch {}
     if (number.length < 8 || number.length > 15) return send(400, { error: 'اكتب الرقم بالكود الدولي، مثال 201234567890' })
-    if (/^0/.test(number)) return send(400, { error: 'اكتب الرقم بالكود الدولي من غير ٠ في الأول، مثال 201559077557.' })
     const key0 = resolveNumber(number)
     const existing = key0 ? users.get(key0) : null
     if (existing?.registered) {
       log('pair asked for an already-paired number', mask(existing.number))
       return send(200, { already: true, connected: existing.connection === 'open', number: existing.number })
     }
+    if (/^0/.test(number)) return send(400, { error: 'اكتب الرقم بالكود الدولي من غير ٠ في الأول، مثال 201559077557.' })
     if (!existing && registeredCount() >= MAX_USERS) {
       return send(429, { error: 'الخدمة كاملة دلوقتي. جرب تاني بعد شوية.' })
     }
