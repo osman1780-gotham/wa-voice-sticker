@@ -67,6 +67,9 @@ const cookieOf = (req, name) => {
 // token stops travelling in the URL afterwards; header auth keeps working for tooling.
 const authed = (req, url) => tokenOk(url.searchParams.get('t') || '') || tokenOk(req.headers['x-control-token'] || '') || tokenOk(cookieOf(req, 'bs'))
 
+// proves "this browser linked that number": an HMAC the pairing browser alone is handed
+const stickerKey = (u) => crypto.createHmac('sha256', TOKEN || 'no-token').update(String(u.number) + ':' + String(u.secret || '')).digest('hex').slice(0, 32)
+
 // one record per linked (or linking) number
 // { number, dir, sock, selfIds:Set, gen, wantPair, code, codeAt, lastPairAt, pairTimes:[], registered, connection, lastError, reconnectTimer }
 const users = new Map()
@@ -219,6 +222,14 @@ async function handleVideo(u, msg) {
 async function connectUser(u) {
   const myGen = ++u.gen
   await fs.mkdir(u.dir, { recursive: true })
+  // the secret that ties a browser to this number; kept in the session folder so it survives restarts
+  if (!u.secret) {
+    try { u.secret = (await fs.readFile(path.join(u.dir, 'web-secret'), 'utf8')).trim() } catch {}
+    if (!u.secret) {
+      u.secret = crypto.randomBytes(16).toString('hex')
+      await fs.writeFile(path.join(u.dir, 'web-secret'), u.secret).catch(() => {})
+    }
+  }
   const version = await getVersion()
   const { state: authState, saveCreds } = await useMultiFileAuthState(u.dir)
   u.registered = !!authState.creds?.registered
@@ -396,6 +407,10 @@ const handleRequest = async (req, res) => {
     if (!canDry) {
       if (!u || !u.registered) return send(409, { error: 'الرقم ده مش مربوط لسه. اربط رقمك من خطوات الربط فوق، وبعدها ارجع هنا.' })
       if (u.connection !== 'open' || !u.sock) return send(409, { error: 'الرقم مربوط بس مش متصل دلوقتي. افتح واتساب من الموبايل واستنى ثانية وجرب تاني.' })
+    // knowing the number is not owning it: the browser that linked it holds bsk, or the owner token is present
+    if (!authed(req, url) && (!u.secret || cookieOf(req, 'bsk') !== stickerKey(u))) {
+      return send(409, { error: 'الصندوق ده مش مفعّل من المتصفح ده. افتح لينك السجل بتاعك مرة واحدة من المتصفح ده، أو اربط رقمك تاني.' })
+    }
       if (!ttAllowed(number)) return send(429, { error: 'طلبات كتير من الرقم ده. استنى شوية وجرب تاني.' })
     }
     let d = null
@@ -531,6 +546,9 @@ const handleRequest = async (req, res) => {
     u.lastPairAt = Date.now()
     u.pairTimes.push(u.lastPairAt)
     const code = await requestPair(number)
+    // this browser did the linking, so it gets the cookie the sticker box asks for
+    const fresh = users.get(number)
+    if (code && fresh) res.setHeader('set-cookie', 'bsk=' + stickerKey(fresh) + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000')
     if (!code) return send(504, { error: 'السيرفر مش قادر يطلع كود دلوقتي. جرب تاني بعد شوية.' })
     return send(200, { code })
   }
