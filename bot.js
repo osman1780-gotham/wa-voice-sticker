@@ -51,6 +51,7 @@ let queue = Promise.resolve()
 let wantPair = false
 let pairTarget = ''
 let qrAt = 0
+let gen = 0
 
 const authed = (req, url) => TOKEN && (url.searchParams.get('t') === TOKEN || req.headers['x-control-token'] === TOKEN)
 
@@ -134,6 +135,7 @@ async function handleVideo(msg) {
 }
 
 async function connect() {
+  const myGen = ++gen
   await ensureSessionDir()
   let version
   try { version = (await fetchLatestWaWebVersion()).version } catch {}
@@ -181,6 +183,7 @@ async function connect() {
       log('connected as', state.selfJid, 'lid:', u0.lid || 'none')
     }
     if (connection === 'close') {
+      if (myGen !== gen) return
       state.connection = 'closed'
       const code = lastDisconnect?.error?.output?.statusCode
       const loggedOut = code === DisconnectReason.loggedOut
@@ -191,7 +194,7 @@ async function connect() {
         state.paired = false
         return
       }
-      setTimeout(() => connect().catch(e => log('reconnect failed', e?.message)), 3000)
+      setTimeout(() => { if (myGen === gen) connect().catch(e => log('reconnect failed', e?.message)) }, 3000)
     }
   })
 
@@ -211,9 +214,9 @@ async function requestPair(number) {
   pairTarget = number
   state.pairingCode = null
   wantPair = true
-  if (Date.now() - qrAt > 20000) {
-    try { await connect() } catch (e) { log('pair reconnect failed', e?.message) }
-  }
+  // Always start from a fresh connection so the code is minted now, not minutes ago.
+  try { if (sock) { try { sock.end(undefined) } catch {} ; sock = null } } catch {}
+  try { await connect() } catch (e) { log('pair reconnect failed', e?.message) }
   for (let i = 0; i < 60 && !state.pairingCode; i++) await new Promise(r => setTimeout(r, 500))
   return state.pairingCode
 }
@@ -264,6 +267,8 @@ server.listen(PORT, () => log('control server on', PORT))
 
 // keep-alive: free hosts sleep after 15 min without inbound traffic
 const selfUrl = process.env.RENDER_EXTERNAL_URL
+  || (process.env.RAILWAY_PUBLIC_DOMAIN ? 'https://' + process.env.RAILWAY_PUBLIC_DOMAIN : '')
+  || (process.env.PUBLIC_URL || '')
 if (selfUrl) {
   setInterval(() => {
     fetch(selfUrl.replace(/\/$/, '') + '/health').catch(() => {})
