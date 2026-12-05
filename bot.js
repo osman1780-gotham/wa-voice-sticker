@@ -12,6 +12,7 @@ import makeWASocket, {
 } from '@synacwave/baileys'
 import { makeSoundSticker } from './media.js'
 import { page } from './page.js'
+import { logsPage } from './logs-page.js'
 import ffmpegStatic from 'ffmpeg-static'
 import ffprobeStatic from 'ffprobe-static'
 
@@ -37,6 +38,14 @@ const PENDING_TTL_MS = Number(process.env.PENDING_TTL_MS || 15 * 60 * 1000)
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'warn' })
 const log = (...a) => console.log(new Date().toISOString(), ...a)
+
+// in-memory ring buffer behind the owner-only logs page
+const events = []
+const mask = (n) => String(n).replace(/\D/g, '').slice(0, 4) + '***' + String(n).replace(/\D/g, '').slice(-2)
+function pushEvent(level, text) {
+  events.push({ ts: new Date().toISOString(), level, text })
+  if (events.length > 500) events.shift()
+}
 
 const authed = (req, url) => Boolean(TOKEN) && (url.searchParams.get('t') === TOKEN || req.headers['x-control-token'] === TOKEN)
 
@@ -178,9 +187,11 @@ async function handleVideo(u, msg) {
       await u.sock.sendMessage(jid, { sticker })
     }
     log('sent sticker', JSON.stringify({ number: u.number.slice(-3), id, seconds: r.seconds, bytes: r.bytes, fps: r.fps, q: r.q, audio: r.audioBytes }))
+    pushEvent('ok', 'ملصق جاهز لـ ' + mask(u.number) + ': ' + Math.round(r.bytes / 1024) + ' كيلو، ' + Math.round(r.seconds) + ' ثانية' + (r.hasAudio ? '، بصوت' : '، من غير صوت'))
   } catch (e) {
     u.lastError = String(e?.message || e).slice(0, 300)
     log('failed', u.number.slice(-3), u.lastError)
+    pushEvent('err', 'خطأ لـ ' + mask(u.number) + ': ' + String(u.lastError).slice(0, 120))
     try { await sendText(u, 'معلش، الفيديو ده مش راضي يتحول. جرب فيديو تاني.') } catch {}
   } finally {
     fs.rm(dir, { recursive: true, force: true }).catch(() => {})
@@ -219,9 +230,11 @@ async function connectUser(u) {
           u.code = code
           u.codeAt = new Date().toISOString()
           log('pairing code issued for', u.number.slice(-3))
+          pushEvent('info', 'كود ربط اتصدر لـ ' + mask(u.number))
         } catch (e) {
           u.lastError = 'pair: ' + String(e?.message || e)
           log('pairing failed', u.number.slice(-3), u.lastError)
+          pushEvent('err', 'فشل طلب كود لـ ' + mask(u.number))
         }
         u.wantPair = false
       }
@@ -233,6 +246,7 @@ async function connectUser(u) {
       const selfJid = jidNormalizedUser(u0.id)
       u.selfIds = new Set([selfJid, u0.lid ? jidNormalizedUser(u0.lid) : null].filter(Boolean))
       log('connected as', selfJid, 'users:', connectedCount())
+      pushEvent('ok', 'اتصل ' + mask(u.number))
     }
     if (connection === 'close') {
       if (myGen !== u.gen) return
@@ -240,6 +254,7 @@ async function connectUser(u) {
       const code = lastDisconnect?.error?.output?.statusCode
       const loggedOut = code === DisconnectReason.loggedOut
       log('connection closed', u.number.slice(-3), code, lastDisconnect?.error?.message || '', loggedOut ? '(logged out)' : '')
+      pushEvent(loggedOut ? 'err' : 'warn', 'انقطع الاتصال ' + mask(u.number) + (loggedOut ? ' - الجهاز اتفصل من واتساب' : ' (كود ' + (code ?? '؟') + ')'))
       if (loggedOut) {
         await fs.rm(u.dir, { recursive: true, force: true }).catch(() => {})
         u.connection = 'logged_out'
@@ -320,6 +335,12 @@ const server = http.createServer(async (req, res) => {
     return send(200, { code })
   }
   if (!authed(req, url)) return send(401, { error: 'unauthorized' })
+  if (req.method === 'GET' && (url.pathname === '/logs' || url.pathname === '/logs/')) {
+    return send(200, logsPage(), 'text/html; charset=utf-8')
+  }
+  if (url.pathname === '/api/logs') {
+    return send(200, { events: events.slice(-200).reverse() })
+  }
   if (url.pathname === '/status') {
     return send(200, {
       uptime: Math.round(process.uptime()),
@@ -356,6 +377,7 @@ setInterval(() => {
     users.delete(u.number)
     fs.rm(u.dir, { recursive: true, force: true }).catch(() => {})
     log('dropped stale pending session', u.number.slice(-3))
+    pushEvent('info', 'اتشال ربط ناقص لـ ' + mask(u.number))
   }
 }, 5 * 60 * 1000)
 
@@ -372,5 +394,6 @@ const boot = async () => {
     connectUser(u).catch(err => log('boot connect failed', number.slice(-3), err?.message))
   }
   log('booted with', users.size, 'session folders')
+  pushEvent('info', 'البوت اشتغل: ' + users.size + ' رقم مربوط')
 }
 boot().catch(e => { log('startup failed', e?.message); process.exit(1) })
