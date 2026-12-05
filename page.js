@@ -288,7 +288,11 @@ $('ttgo').addEventListener('click', async function () {
     var r = await fetch('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: link, number: number }) })
     var j = await r.json()
     if (j.ok) {
-      $('ttokText').textContent = 'تم ✅ الملصق في شات «رسالة لنفسك»' + (j.seconds ? ' (' + j.seconds + ' ثانية' + (j.audio ? '، بصوت' : '') + ')' : '') + '.'
+      var msg = 'تم ✅ الملصق في شات «رسالة لنفسك»'
+      if (j.trimmed) msg += ' — أول ٨ ثواني من الفيديو'
+      else if (j.seconds) msg += ' (' + j.seconds + ' ثانية)'
+      if (j.audio) msg += '، بصوت'
+      $('ttokText').textContent = msg + '.'
       show('ttok', true)
     } else {
       ttSay(j.error || 'حصلت مشكلة، جرب تاني.')
