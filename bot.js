@@ -10,7 +10,7 @@ import makeWASocket, {
   jidNormalizedUser,
   downloadMediaMessage
 } from '@synacwave/baileys'
-import { makeSoundSticker } from './media.js'
+import { makeSoundSticker, probe } from './media.js'
 import { page } from './page.js'
 import { logsPage } from './logs-page.js'
 import ffmpegStatic from 'ffmpeg-static'
@@ -321,13 +321,9 @@ const server = http.createServer(async (req, res) => {
   // ends with the same digits (e.g. 01559077557 vs 201559077557). Only when unambiguous.
   const resolveNumber = (digits) => {
     if (!digits) return null
-    const exact = users.get(digits)
-    if (exact && exact.registered) return digits
-    const live = [...users.entries()].filter(([k, v]) => v.registered && k.length >= 9 && (k.endsWith(digits) || digits.endsWith(k))).map(([k]) => k)
-    if (live.length === 1) return live[0]
-    if (exact) return digits
-    const any = [...users.keys()].filter(k => k.length >= 9 && (k.endsWith(digits) || digits.endsWith(k)))
-    return any.length === 1 ? any[0] : null
+    if (users.has(digits)) return digits
+    const cands = [...users.keys()].filter(k => k.length >= 9 && (k.endsWith(digits) || digits.endsWith(k)))
+    return cands.length === 1 ? cands[0] : null
   }
   if (url.pathname === '/api/session' && req.method === 'GET') {
     const number = String(url.searchParams.get('number') || '').replace(/\D/g, '')
@@ -385,13 +381,34 @@ const server = http.createServer(async (req, res) => {
       await fs.mkdir(dir, { recursive: true })
       const inputPath = path.join(dir, 'in.mp4')
       await fs.writeFile(inputPath, Buffer.concat(chunks))
+      const inInfo = await probe(inputPath)
+      let audioPath = null
+      if (!inInfo.hasAudio) {
+        const mUrl = d.music_info && d.music_info.play
+        if (mUrl) {
+          try {
+            const au = new URL(mUrl)
+            if (au.protocol === 'https:' && TT_CDN.test(au.hostname)) {
+              const ar = await fetch(au.toString(), { signal: AbortSignal.timeout(45000), headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://www.tiktok.com/' } })
+              if (ar.ok) {
+                const ab = Buffer.from(await ar.arrayBuffer())
+                if (ab.length > 2000 && ab.length < 12 * 1024 * 1024) {
+                  audioPath = path.join(dir, 'audio.src')
+                  await fs.writeFile(audioPath, ab)
+                  log('tiktok video had no audio, using its music track', ab.length)
+                }
+              }
+            }
+          } catch (e) { log('music fetch failed', e && e.message) }
+        }
+      }
       let r2 = null
       try {
-        r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS })
+        r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS, audioPath })
       } catch (e1) {
         if (!/even at lowest quality/.test(String(e1 && e1.message))) throw e1
         for (const s of [5, 3]) {
-          try { r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: s }); break } catch (e2) {
+          try { r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: s, audioPath }); break } catch (e2) {
             if (!/even at lowest quality/.test(String(e2 && e2.message))) throw e2
           }
         }
@@ -400,7 +417,7 @@ const server = http.createServer(async (req, res) => {
       const usedSeconds = Math.round(r2.seconds)
       const trimmed = willTrim || usedSeconds < Math.round(Number(d.duration || 0))
       const sticker = await fs.readFile(r2.webpPath)
-      if (canDry) return send(200, { ok: true, dry: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, trimmed })
+      if (canDry) return send(200, { ok: true, dry: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, audioBytes: r2.audioBytes, inputAudio: !!inInfo.hasAudio, musicTrack: !!audioPath, trimmed })
       const jid = jidNormalizedUser(u.sock.user.id)
       assertSelf(u, jid)
       if (r2.hasAudio) {
@@ -409,9 +426,9 @@ const server = http.createServer(async (req, res) => {
       } else {
         await u.sock.sendMessage(jid, { sticker })
       }
-      log('sent sticker from page', JSON.stringify({ number: u.number.slice(-3), seconds: r2.seconds, bytes: r2.bytes, audio: r2.hasAudio }))
-      pushEvent('ok', 'ملصق من لينك لـ ' + mask(u.number) + ': ' + Math.round(r2.bytes / 1024) + ' كيلو')
-      return send(200, { ok: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, trimmed })
+      log('sent sticker from page', JSON.stringify({ number: u.number.slice(-3), seconds: r2.seconds, bytes: r2.bytes, audio: r2.hasAudio, audioBytes: r2.audioBytes, inputAudio: !!inInfo.hasAudio, music: !!audioPath }))
+      pushEvent('ok', 'ملصق من لينك لـ ' + mask(u.number) + ': ' + Math.round(r2.bytes / 1024) + ' كيلو' + (r2.hasAudio ? '، بصوت' : '، من غير صوت'))
+      return send(200, { ok: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, audioBytes: r2.audioBytes, trimmed })
     } catch (e) {
       log('tiktok sticker failed', e && e.message)
       return send(500, canDry ? { error: 'حصلت مشكلة وأنا بجهز الملصق. جرب تاني.', detail: String(e && e.message).slice(0, 160) } : { error: 'حصلت مشكلة وأنا بجهز الملصق. جرب تاني.' })
@@ -428,13 +445,13 @@ const server = http.createServer(async (req, res) => {
     let number = ''
     try { number = String(JSON.parse(raw || '{}').number || '').replace(/\D/g, '') } catch {}
     if (number.length < 8 || number.length > 15) return send(400, { error: 'اكتب الرقم بالكود الدولي، مثال 201234567890' })
+    if (/^0/.test(number)) return send(400, { error: 'اكتب الرقم بالكود الدولي من غير ٠ في الأول، مثال 201559077557.' })
     const key0 = resolveNumber(number)
     const existing = key0 ? users.get(key0) : null
     if (existing?.registered) {
       log('pair asked for an already-paired number', mask(existing.number))
       return send(200, { already: true, connected: existing.connection === 'open', number: existing.number })
     }
-    if (/^0/.test(number)) return send(400, { error: 'اكتب الرقم بالكود الدولي من غير ٠ في الأول، مثال 201559077557.' })
     if (!existing && registeredCount() >= MAX_USERS) {
       return send(429, { error: 'الخدمة كاملة دلوقتي. جرب تاني بعد شوية.' })
     }
