@@ -11,7 +11,6 @@ import makeWASocket, {
   downloadMediaMessage
 } from '@synacwave/baileys'
 import { makeSoundSticker } from './media.js'
-import { restoreSession, startSessionBackup } from './session-store.js'
 import { page } from './page.js'
 import ffmpegStatic from 'ffmpeg-static'
 import ffprobeStatic from 'ffprobe-static'
@@ -22,44 +21,92 @@ if (!process.env.FFPROBE_PATH && ffprobeStatic?.path && existsSync(ffprobeStatic
 
 const PORT = Number(process.env.PORT || 3000)
 const TOKEN = process.env.CONTROL_TOKEN || ''
-const SESSION_DIR = process.env.SESSION_DIR || path.join(os.tmpdir(), 'wa-session')
+// where one folder per linked number lives; survives restarts on the Railway volume
+const SESSIONS_DIR = process.env.SESSIONS_DIR || '/data/sessions'
+// the single-session folder used before multi-user; migrated into SESSIONS_DIR at boot
+const LEGACY_DIR = process.env.SESSION_DIR || path.join(os.tmpdir(), 'wa-session')
 const WORK_DIR = path.join(os.tmpdir(), 'wa-work')
 const BOT_NUMBER = (process.env.BOT_NUMBER || '').replace(/\D/g, '')
 const MAX_SECONDS = Number(process.env.MAX_SECONDS || 8)
 const MAX_VIDEO_BYTES = Number(process.env.MAX_VIDEO_BYTES || 48 * 1024 * 1024)
 const MAX_AGE_S = Number(process.env.MAX_AGE_S || 1800)
-const ALLOWED = (process.env.ALLOWED_NUMBERS || BOT_NUMBER || '').split(',').map(x => x.replace(/\D/g, '')).filter(Boolean)
-let lastPairAt = 0
+const MAX_USERS = Number(process.env.MAX_USERS || 20)
+const PAIR_COOLDOWN_MS = Number(process.env.PAIR_COOLDOWN_MS || 10 * 60 * 1000)
+const PAIR_HOURLY_MAX = Number(process.env.PAIR_HOURLY_MAX || 3)
+const PENDING_TTL_MS = Number(process.env.PENDING_TTL_MS || 15 * 60 * 1000)
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'warn' })
 const log = (...a) => console.log(new Date().toISOString(), ...a)
 
-const state = {
-  connection: 'starting',
-  paired: false,
-  selfJid: null,
-  pairingCode: null,
-  pairingCodeAt: null,
-  lastMessageAt: null,
-  processed: 0,
-  failed: 0,
-  lastError: null
-}
-
-let sock = null
-let selfIds = new Set()
-let queue = Promise.resolve()
-let wantPair = false
-let pairTarget = ''
-let qrAt = 0
-let gen = 0
-
 const authed = (req, url) => Boolean(TOKEN) && (url.searchParams.get('t') === TOKEN || req.headers['x-control-token'] === TOKEN)
 
-async function ensureSessionDir() {
-  await fs.mkdir(SESSION_DIR, { recursive: true })
+// one record per linked (or linking) number
+// { number, dir, sock, selfIds:Set, gen, wantPair, code, codeAt, lastPairAt, pairTimes:[], registered, connection, lastError, reconnectTimer }
+const users = new Map()
+
+let queue = Promise.resolve()
+let waVersion = null
+
+async function getVersion() {
+  if (!waVersion) {
+    try { waVersion = (await fetchLatestWaWebVersion()).version } catch { waVersion = null }
+  }
+  return waVersion
+}
+
+async function ensureDirs() {
+  await fs.mkdir(SESSIONS_DIR, { recursive: true })
   await fs.mkdir(WORK_DIR, { recursive: true })
 }
+
+// the pre-multi-user folder becomes the bot number's folder, so his pairing carries over
+async function migrateLegacy() {
+  if (!BOT_NUMBER) return
+  const dest = path.join(SESSIONS_DIR, BOT_NUMBER)
+  try {
+    if (existsSync(path.join(dest, 'creds.json'))) return
+    if (!existsSync(path.join(LEGACY_DIR, 'creds.json'))) return
+    await fs.rm(dest, { recursive: true, force: true })
+    try {
+      await fs.rename(LEGACY_DIR, dest)
+    } catch {
+      await fs.mkdir(dest, { recursive: true })
+      for (const f of await fs.readdir(LEGACY_DIR)) {
+        await fs.copyFile(path.join(LEGACY_DIR, f), path.join(dest, f)).catch(() => {})
+      }
+    }
+    log('migrated legacy session to', dest)
+  } catch (e) {
+    log('migrate failed', String(e?.message || e))
+  }
+}
+
+function userFor(number) {
+  let u = users.get(number)
+  if (!u) {
+    u = {
+      number,
+      dir: path.join(SESSIONS_DIR, number),
+      sock: null,
+      selfIds: new Set(),
+      gen: 0,
+      wantPair: false,
+      code: null,
+      codeAt: null,
+      lastPairAt: 0,
+      pairTimes: [],
+      registered: false,
+      connection: 'starting',
+      lastError: null,
+      createdAt: Date.now()
+    }
+    users.set(number, u)
+  }
+  return u
+}
+
+const registeredCount = () => [...users.values()].filter(u => u.registered).length
+const connectedCount = () => [...users.values()].filter(u => u.connection === 'open').length
 
 function unwrap(message) {
   let c = message
@@ -69,23 +116,23 @@ function unwrap(message) {
   return c || null
 }
 
-const isSelfJid = (jid) => !!jid && selfIds.has(jidNormalizedUser(jid))
+const isSelfJid = (u, jid) => !!jid && u.selfIds.has(jidNormalizedUser(jid))
 
-// Hard guard: this bot may only ever write into his own self-chat.
-function assertSelf(jid) {
-  if (!isSelfJid(jid)) throw new Error('refusing to send outside the self chat: ' + jid)
+// Hard guard: a connection may only ever write into its own number's self-chat.
+function assertSelf(u, jid) {
+  if (!isSelfJid(u, jid)) throw new Error('refusing to send outside the self chat: ' + jid)
 }
 
-async function sendText(text) {
-  const jid = state.selfJid
+async function sendText(u, text) {
+  const jid = u.sock?.user ? jidNormalizedUser(u.sock.user.id) : null
   if (!jid) return
-  assertSelf(jid)
-  await sock.sendMessage(jid, { text })
+  assertSelf(u, jid)
+  await u.sock.sendMessage(jid, { text })
 }
 
-async function handleVideo(msg) {
+async function handleVideo(u, msg) {
   const jid = msg.key.remoteJid
-  if (!isSelfJid(jid)) return
+  if (!isSelfJid(u, jid)) return
   const content = unwrap(msg.message)
   const video = content?.videoMessage
   if (!video) return
@@ -93,16 +140,15 @@ async function handleVideo(msg) {
   if (ts && Date.now() / 1000 - ts > MAX_AGE_S) return
 
   const id = (msg.key.id || String(Date.now())).replace(/[^a-zA-Z0-9]/g, '').slice(-24)
-  const dir = path.join(WORK_DIR, id)
-  state.lastMessageAt = new Date().toISOString()
+  const dir = path.join(WORK_DIR, u.number + '-' + id)
   try {
     if (Number(video.fileLength || 0) > MAX_VIDEO_BYTES) {
-      await sendText('الفيديو كبير أوي. ابعت واحد أصغر من ٤٨ ميجا.')
+      await sendText(u, 'الفيديو كبير أوي. ابعت واحد أصغر من ٤٨ ميجا.')
       return
     }
     const dl = (t) => downloadMediaMessage(msg, 'buffer', { timeout: t }, {
       logger,
-      reuploadRequest: sock.updateMediaMessage,
+      reuploadRequest: u.sock.updateMediaMessage,
       timeout: t
     })
     let buf
@@ -113,7 +159,7 @@ async function handleVideo(msg) {
       buf = await dl(300000)
     }
     if (!buf || buf.length > MAX_VIDEO_BYTES) {
-      await sendText('مش عارف أنزّل الفيديو ده. جرب تبعتو تاني.')
+      await sendText(u, 'مش عارف أنزّل الفيديو ده. جرب تبعتو تاني.')
       return
     }
     await fs.mkdir(dir, { recursive: true })
@@ -121,37 +167,34 @@ async function handleVideo(msg) {
     await fs.writeFile(inputPath, buf)
     const r = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS })
     const sticker = await fs.readFile(r.webpPath)
-    assertSelf(jid)
+    assertSelf(u, jid)
     if (r.hasAudio) {
       const audio = await fs.readFile(r.oggPath)
-      await sock.sendSoundSticker(jid, {
+      await u.sock.sendSoundSticker(jid, {
         sticker, audio, mimetype: 'audio/ogg; codecs=opus',
         seconds: Math.round(r.seconds), isAnimated: true
       })
     } else {
-      await sock.sendMessage(jid, { sticker })
+      await u.sock.sendMessage(jid, { sticker })
     }
-    state.processed++
-    log('sent sticker', JSON.stringify({ id, seconds: r.seconds, bytes: r.bytes, fps: r.fps, q: r.q, audio: r.audioBytes }))
+    log('sent sticker', JSON.stringify({ number: u.number.slice(-3), id, seconds: r.seconds, bytes: r.bytes, fps: r.fps, q: r.q, audio: r.audioBytes }))
   } catch (e) {
-    state.failed++
-    state.lastError = String(e?.message || e).slice(0, 300)
-    log('failed', state.lastError)
-    try { await sendText('معلش، الفيديو ده مش راضي يتحول. جرب فيديو تاني.') } catch {}
+    u.lastError = String(e?.message || e).slice(0, 300)
+    log('failed', u.number.slice(-3), u.lastError)
+    try { await sendText(u, 'معلش، الفيديو ده مش راضي يتحول. جرب فيديو تاني.') } catch {}
   } finally {
     fs.rm(dir, { recursive: true, force: true }).catch(() => {})
   }
 }
 
-async function connect() {
-  const myGen = ++gen
-  await ensureSessionDir()
-  let version
-  try { version = (await fetchLatestWaWebVersion()).version } catch {}
-  const { state: authState, saveCreds } = await useMultiFileAuthState(SESSION_DIR)
-  state.paired = !!authState.creds?.registered
+async function connectUser(u) {
+  const myGen = ++u.gen
+  await fs.mkdir(u.dir, { recursive: true })
+  const version = await getVersion()
+  const { state: authState, saveCreds } = await useMultiFileAuthState(u.dir)
+  u.registered = !!authState.creds?.registered
 
-  sock = makeWASocket({
+  const sock = makeWASocket({
     auth: authState,
     logger,
     ...(version ? { version } : {}),
@@ -162,48 +205,49 @@ async function connect() {
     defaultQueryTimeoutMs: 60000,
     connectTimeoutMs: 60000
   })
+  u.sock = sock
 
   sock.ev.on('creds.update', saveCreds)
 
-  sock.ev.on('connection.update', async (u) => {
-    const { connection, lastDisconnect, qr } = u
+  sock.ev.on('connection.update', async (upd) => {
+    const { connection, lastDisconnect, qr } = upd
+    if (myGen !== u.gen) return
     if (qr) {
-      qrAt = Date.now()
-      const target = pairTarget || BOT_NUMBER
-      if (wantPair && target && !authState.creds?.registered) {
+      if (u.wantPair && !authState.creds?.registered) {
         try {
-          const code = await sock.requestPairingCode(target)
-          state.pairingCode = code
-          state.pairingCodeAt = new Date().toISOString()
-          log('pairing code issued')
+          const code = await sock.requestPairingCode(u.number)
+          u.code = code
+          u.codeAt = new Date().toISOString()
+          log('pairing code issued for', u.number.slice(-3))
         } catch (e) {
-          state.lastError = 'pair: ' + String(e?.message || e)
-          log('pairing failed', state.lastError)
+          u.lastError = 'pair: ' + String(e?.message || e)
+          log('pairing failed', u.number.slice(-3), u.lastError)
         }
-        wantPair = false
+        u.wantPair = false
       }
     }
     if (connection === 'open') {
-      state.connection = 'open'
-      state.paired = true
+      u.connection = 'open'
+      u.registered = true
       const u0 = sock.user || {}
-      state.selfJid = jidNormalizedUser(u0.id)
-      selfIds = new Set([state.selfJid, u0.lid ? jidNormalizedUser(u0.lid) : null].filter(Boolean))
-      log('connected as', state.selfJid, 'lid:', u0.lid || 'none')
+      const selfJid = jidNormalizedUser(u0.id)
+      u.selfIds = new Set([selfJid, u0.lid ? jidNormalizedUser(u0.lid) : null].filter(Boolean))
+      log('connected as', selfJid, 'users:', connectedCount())
     }
     if (connection === 'close') {
-      if (myGen !== gen) return
-      state.connection = 'closed'
+      if (myGen !== u.gen) return
+      u.connection = 'closed'
       const code = lastDisconnect?.error?.output?.statusCode
       const loggedOut = code === DisconnectReason.loggedOut
-      log('connection closed', code, lastDisconnect?.error?.message || '', loggedOut ? '(logged out)' : '')
+      log('connection closed', u.number.slice(-3), code, lastDisconnect?.error?.message || '', loggedOut ? '(logged out)' : '')
       if (loggedOut) {
-        await fs.rm(SESSION_DIR, { recursive: true, force: true }).catch(() => {})
-        state.connection = 'logged_out'
-        state.paired = false
+        await fs.rm(u.dir, { recursive: true, force: true }).catch(() => {})
+        u.connection = 'logged_out'
+        u.registered = false
+        users.delete(u.number)
         return
       }
-      setTimeout(() => { if (myGen === gen) connect().catch(e => log('reconnect failed', e?.message)) }, 3000)
+      setTimeout(() => { if (myGen === u.gen) connectUser(u).catch(e => log('reconnect failed', e?.message)) }, 3000)
     }
   })
 
@@ -211,26 +255,34 @@ async function connect() {
     if (type !== 'notify') return
     for (const msg of messages || []) {
       if (!msg?.message || !msg.key?.fromMe) continue
-      if (!isSelfJid(msg.key.remoteJid)) continue
-      queue = queue.then(() => handleVideo(msg)).catch(() => {})
+      if (!isSelfJid(u, msg.key.remoteJid)) continue
+      queue = queue.then(() => handleVideo(u, msg)).catch(() => {})
     }
   })
 }
 
-// Requests a fresh 8-digit pairing code. Codes expire, so this is called on demand.
+// Mints a fresh pairing code for a number, creating its session folder if needed.
 async function requestPair(number) {
-  if (!number) return null
-  pairTarget = number
-  state.pairingCode = null
-  wantPair = true
-  // Always start from a fresh connection so the code is minted now, not minutes ago.
-  try { if (sock) { try { sock.end(undefined) } catch {} ; sock = null } } catch {}
-  try { await connect() } catch (e) { log('pair reconnect failed', e?.message) }
-  for (let i = 0; i < 60 && !state.pairingCode; i++) await new Promise(r => setTimeout(r, 500))
-  return state.pairingCode
+  const u = userFor(number)
+  u.code = null
+  u.wantPair = true
+  try { if (u.sock) { try { u.sock.end(undefined) } catch {} ; u.sock = null } } catch {}
+  try { await connectUser(u) } catch (e) { log('pair connect failed', u.number.slice(-3), e?.message) }
+  for (let i = 0; i < 60 && !u.code; i++) await new Promise(r => setTimeout(r, 500))
+  return u.code
 }
 
-// ---- tiny control server: health, status, pairing code ----
+function pairAllowed(number) {
+  const u = users.get(number)
+  const now = Date.now()
+  if (!u) return { ok: true }
+  if (now - u.lastPairAt < PAIR_COOLDOWN_MS) return { ok: false, wait: Math.ceil((PAIR_COOLDOWN_MS - (now - u.lastPairAt)) / 1000) }
+  u.pairTimes = u.pairTimes.filter(t => now - t < 3600 * 1000)
+  if (u.pairTimes.length >= PAIR_HOURLY_MAX) return { ok: false, hourly: true }
+  return { ok: true }
+}
+
+// ---- control server: public page + pairing, health, owner-only status ----
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
   const send = (code, body, type = 'application/json') => {
@@ -238,47 +290,53 @@ const server = http.createServer(async (req, res) => {
     res.end(typeof body === 'string' ? body : JSON.stringify(body))
   }
   if (url.pathname === '/health') return send(200, 'ok', 'text/plain')
-  // owner-only: page, status and pairing all require the control token
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-    if (!authed(req, url)) return send(404, 'not found', 'text/plain')
     return send(200, page({}), 'text/html; charset=utf-8')
   }
   if (url.pathname === '/api/status') {
-    if (!authed(req, url)) return send(401, { error: 'unauthorized' })
-    return send(200, { paired: state.paired, connection: state.connection })
+    return send(200, { users: registeredCount(), connected: connectedCount() })
   }
   if (url.pathname === '/api/pair' && req.method === 'POST') {
-    if (!authed(req, url)) return send(401, { error: 'unauthorized' })
     let raw = ''
     for await (const c of req) { raw += c; if (raw.length > 2000) break }
     let number = ''
     try { number = String(JSON.parse(raw || '{}').number || '').replace(/\D/g, '') } catch {}
-    if (number.length < 8) return send(400, { error: 'اكتب الرقم بالكود الدولي' })
-    if (!ALLOWED.includes(number)) return send(403, { error: 'الرقم ده مش متسجل على الصفحة دي' })
-    if (state.paired) return send(200, { already: true })
-    if (Date.now() - lastPairAt < 20000) return send(429, { error: 'استنى شوية قبل ما تطلب كود جديد' })
-    lastPairAt = Date.now()
+    if (number.length < 8 || number.length > 15) return send(400, { error: 'اكتب الرقم بالكود الدولي، مثال 201234567890' })
+    const existing = users.get(number)
+    if (existing?.registered) return send(200, { already: true })
+    if (!existing && registeredCount() >= MAX_USERS) {
+      return send(429, { error: 'الخدمة كاملة دلوقتي. جرب تاني بعد شوية.' })
+    }
+    const gate = pairAllowed(number)
+    if (!gate.ok) {
+      if (gate.hourly) return send(429, { error: 'طلبت كود كتير للرقم ده. استنى ساعة وجرب تاني.' })
+      return send(429, { error: `استنى ${Math.ceil((gate.wait || 60) / 60)} دقيقة قبل ما تطلب كود جديد.` })
+    }
+    const u = userFor(number)
+    u.lastPairAt = Date.now()
+    u.pairTimes.push(u.lastPairAt)
     const code = await requestPair(number)
-    if (!code) return send(504, { error: 'السيرفر لسه بيجهز، جرب تاني بعد شوية' })
+    if (!code) return send(504, { error: 'السيرفر مش قادر يطلع كود دلوقتي. جرب تاني بعد شوية.' })
     return send(200, { code })
   }
   if (!authed(req, url)) return send(401, { error: 'unauthorized' })
   if (url.pathname === '/status') {
-    return send(200, { ...state, uptime: Math.round(process.uptime()), number: BOT_NUMBER ? BOT_NUMBER.slice(0, 4) + '***' + BOT_NUMBER.slice(-2) : null })
-  }
-  if (url.pathname === '/pair') {
-    if (state.paired) return send(200, { already: true, selfJid: state.selfJid })
-    const target = (url.searchParams.get('number') || BOT_NUMBER).replace(/\D/g, '')
-    const code = await requestPair(target)
-    if (!code) return send(504, { error: 'no pairing code yet, retry in a moment' })
-    return send(200, { code, number: target, at: state.pairingCodeAt })
+    return send(200, {
+      uptime: Math.round(process.uptime()),
+      users: [...users.values()].map(u => ({
+        number: u.number.slice(0, 4) + '***' + u.number.slice(-2),
+        registered: u.registered,
+        connection: u.connection,
+        lastError: u.lastError
+      }))
+    })
   }
   return send(404, { error: 'not found' })
 })
 
 server.listen(PORT, () => log('control server on', PORT))
 
-// keep-alive: free hosts sleep after 15 min without inbound traffic
+// keep-alive: free hosts sleep without inbound traffic
 const selfUrl = process.env.RENDER_EXTERNAL_URL
   || (process.env.RAILWAY_PUBLIC_DOMAIN ? 'https://' + process.env.RAILWAY_PUBLIC_DOMAIN : '')
   || (process.env.PUBLIC_URL || '')
@@ -288,11 +346,31 @@ if (selfUrl) {
   }, 4 * 60 * 1000)
 }
 
+// drop half-finished pairing folders so the disk does not fill with junk
+setInterval(() => {
+  const now = Date.now()
+  for (const u of [...users.values()]) {
+    if (u.registered) continue
+    if (now - u.createdAt < PENDING_TTL_MS) continue
+    try { if (u.sock) u.sock.end(undefined) } catch {}
+    users.delete(u.number)
+    fs.rm(u.dir, { recursive: true, force: true }).catch(() => {})
+    log('dropped stale pending session', u.number.slice(-3))
+  }
+}, 5 * 60 * 1000)
+
 const boot = async () => {
-  const r = await restoreSession(SESSION_DIR)
-  log('session restore:', JSON.stringify(r))
-  const b = startSessionBackup(SESSION_DIR, { onLog: (...a) => log(...a) })
-  log('session backup:', b ? 'on' : 'off')
-  await connect()
+  await ensureDirs()
+  await migrateLegacy()
+  const entries = await fs.readdir(SESSIONS_DIR, { withFileTypes: true }).catch(() => [])
+  for (const e of entries) {
+    if (!e.isDirectory()) continue
+    const number = e.name.replace(/\D/g, '')
+    if (number.length < 8) continue
+    if (!existsSync(path.join(SESSIONS_DIR, e.name, 'creds.json'))) continue
+    const u = userFor(number)
+    connectUser(u).catch(err => log('boot connect failed', number.slice(-3), err?.message))
+  }
+  log('booted with', users.size, 'session folders')
 }
 boot().catch(e => { log('startup failed', e?.message); process.exit(1) })
