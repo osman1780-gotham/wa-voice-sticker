@@ -54,7 +54,7 @@ let pairTarget = ''
 let qrAt = 0
 let gen = 0
 
-const authed = (req, url) => TOKEN && (url.searchParams.get('t') === TOKEN || req.headers['x-control-token'] === TOKEN)
+const authed = (req, url) => Boolean(TOKEN) && (url.searchParams.get('t') === TOKEN || req.headers['x-control-token'] === TOKEN)
 
 async function ensureSessionDir() {
   await fs.mkdir(SESSION_DIR, { recursive: true })
@@ -230,13 +230,17 @@ const server = http.createServer(async (req, res) => {
     res.end(typeof body === 'string' ? body : JSON.stringify(body))
   }
   if (url.pathname === '/health') return send(200, 'ok', 'text/plain')
+  // owner-only: page, status and pairing all require the control token
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+    if (!authed(req, url)) return send(404, 'not found', 'text/plain')
     return send(200, page({}), 'text/html; charset=utf-8')
   }
   if (url.pathname === '/api/status') {
+    if (!authed(req, url)) return send(401, { error: 'unauthorized' })
     return send(200, { paired: state.paired, connection: state.connection })
   }
   if (url.pathname === '/api/pair' && req.method === 'POST') {
+    if (!authed(req, url)) return send(401, { error: 'unauthorized' })
     let raw = ''
     for await (const c of req) { raw += c; if (raw.length > 2000) break }
     let number = ''
