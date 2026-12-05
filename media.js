@@ -36,6 +36,31 @@ export async function probe(file) {
 const squareFilter = (fps, size = 512) =>
   `crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'(ih-min(iw,ih))/2',scale=${size}:${size}:flags=fast_bilinear,fps=${fps}`
 
+// 64-bar loudness waveform that WhatsApp draws for a sound sticker.
+export async function waveformFromFile(file, bars = 64) {
+  const pcm = await new Promise((resolve, reject) => {
+    const p = spawn(FFMPEG(), ['-v', 'error', '-i', file, '-vn', '-f', 's16le', '-ac', '1', '-ar', '8000', '-'])
+    const chunks = []
+    p.stdout.on('data', d => chunks.push(d))
+    p.stderr.on('data', () => {})
+    p.on('error', reject)
+    p.on('close', c => c === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error('waveform pcm failed')))
+  })
+  const samples = Math.floor(pcm.length / 2)
+  const levels = new Array(bars).fill(0)
+  if (!samples) return Uint8Array.from(levels)
+  const per = Math.max(1, Math.floor(samples / bars))
+  for (let b = 0; b < bars; b++) {
+    const from = b * per
+    const to = Math.min(samples, from + per)
+    let sum = 0
+    for (let i = from; i < to; i++) sum += Math.abs(pcm.readInt16LE(i * 2))
+    levels[b] = to > from ? sum / (to - from) : 0
+  }
+  const peak = Math.max(...levels) || 1
+  return Uint8Array.from(levels.map(v => Math.round((v / peak) * 100)))
+}
+
 export async function makeSoundSticker({ inputPath, outDir, maxSeconds = 8, maxBytes = 500 * 1024, audioPath = null }) {
   await fs.mkdir(outDir, { recursive: true })
   const info = await probe(inputPath)
@@ -68,8 +93,9 @@ export async function makeSoundSticker({ inputPath, outDir, maxSeconds = 8, maxB
       '-b:a', '24k', '-ac', '1', '-ar', '48000', '-f', 'ogg', oggPath])
     audioBytes = (await fs.stat(oggPath)).size
   }
+  const waveform = hasAudio ? await waveformFromFile(oggPath) : null
   return {
-    webpPath, oggPath: hasAudio ? oggPath : null, seconds, hasAudio,
+    webpPath, oggPath: hasAudio ? oggPath : null, seconds, hasAudio, waveform,
     bytes: used.bytes, fps: used.fps, q: used.q, audioBytes
   }
 }
