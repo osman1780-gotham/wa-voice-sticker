@@ -52,7 +52,16 @@ const tokenOk = (value) => {
   if (!TOKEN || typeof value !== 'string' || value.length !== TOKEN.length) return false
   try { return crypto.timingSafeEqual(Buffer.from(value), Buffer.from(TOKEN)) } catch { return false }
 }
-const authed = (req, url) => tokenOk(url.searchParams.get('t') || '') || tokenOk(req.headers['x-control-token'] || '')
+const cookieOf = (req, name) => {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=')
+    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim())
+  }
+  return ''
+}
+// The owner can still open /logs?t=<token>. That visit drops an HttpOnly cookie so the
+// token stops travelling in the URL afterwards; header auth keeps working for tooling.
+const authed = (req, url) => tokenOk(url.searchParams.get('t') || '') || tokenOk(req.headers['x-control-token'] || '') || tokenOk(cookieOf(req, 'bs'))
 
 // one record per linked (or linking) number
 // { number, dir, sock, selfIds:Set, gen, wantPair, code, codeAt, lastPairAt, pairTimes:[], registered, connection, lastError, reconnectTimer }
@@ -302,6 +311,25 @@ function pairAllowed(number) {
   return { ok: true }
 }
 
+// ---- per-IP rate limiting: the public endpoints are the only way in ----
+const ipHits = new Map()
+const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown'
+const ipAllowed = (key, max, windowMs) => {
+  const now = Date.now()
+  const arr = (ipHits.get(key) || []).filter(t => now - t < windowMs)
+  if (arr.length >= max) { ipHits.set(key, arr); return false }
+  arr.push(now); ipHits.set(key, arr); return true
+}
+setInterval(() => {
+  const now = Date.now()
+  for (const [k, v] of ipHits) {
+    const keep = v.filter(t => now - t < 3600 * 1000)
+    if (keep.length) ipHits.set(k, keep); else ipHits.delete(k)
+  }
+}, 5 * 60 * 1000).unref?.()
+const MAX_PENDING = Number(process.env.MAX_PENDING || 3)
+const pendingCount = () => [...users.values()].filter(u => !u.registered).length
+
 // ---- control server: public page + pairing, health, owner-only status ----
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
@@ -338,10 +366,12 @@ const server = http.createServer(async (req, res) => {
     return cands.length === 1 ? cands[0] : null
   }
   if (url.pathname === '/api/session' && req.method === 'GET') {
+    if (!ipAllowed('s:' + clientIp(req), 60, 60 * 60 * 1000)) return send(429, { error: 'طلبات كتير. جرب بعد شوية.' })
     const number = String(url.searchParams.get('number') || '').replace(/\D/g, '')
-    const key = resolveNumber(number)
+    // exact match only: no probing other people's numbers through a suffix
+    const key = users.has(number) ? number : null
     const u = key ? users.get(key) : null
-    return send(200, { paired: !!(u && u.registered), connected: !!(u && u.connection === 'open' && u.sock), number: key || null })
+    return send(200, { paired: !!(u && u.registered), connected: !!(u && u.connection === 'open' && u.sock), number: authed(req, url) ? (key || null) : null })
   }
   if (url.pathname === '/api/sticker' && req.method === 'POST') {
     let raw = ''
@@ -353,7 +383,9 @@ const server = http.createServer(async (req, res) => {
     const canDry = !!(dry && tokenOk(req.headers['x-control-token'] || ''))
     if (!/^https?:\/\/([a-z0-9-]+\.)*(tiktok\.com|tiktokv\.com)\//i.test(link)) return send(400, { error: 'حط لينك تيك توك صحيح.' })
     if (!canDry && (number.length < 8 || number.length > 15)) return send(400, { error: 'اكتب رقمك في خانة الربط فوق الأول.' })
-    const key = resolveNumber(number)
+    if (!canDry && !ipAllowed('k:' + clientIp(req), 30, 60 * 60 * 1000)) return send(429, { error: 'طلبات كتير. جرب بعد شوية.' })
+    // the sticker box has to name the number exactly; suffix matching stays on the pair path
+    const key = users.has(number) ? number : null
     const u = key ? users.get(key) : null
     if (!canDry) {
       if (!u || !u.registered) return send(409, { error: 'الرقم ده مش مربوط لسه. اربط رقمك من خطوات الربط فوق، وبعدها ارجع هنا.' })
@@ -381,7 +413,9 @@ const server = http.createServer(async (req, res) => {
     const dir = path.join(WORK_DIR, (u ? u.number : 'dry') + '-' + id)
     try {
       const vr = await fetch(playUrl.toString(), { signal: AbortSignal.timeout(90000), headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://www.tiktok.com/' } })
-      if (!vr.ok || !vr.body) return send(502, { error: 'تيك توك رفض تنزيل الفيديو ده. جرب لينك تاني.' })
+      let finalHost = ''
+      try { finalHost = new URL(vr.url).hostname } catch {}
+      if (!vr.ok || !vr.body || !TT_CDN.test(finalHost)) return send(502, { error: 'تيك توك رفض تنزيل الفيديو ده. جرب لينك تاني.' })
       if (Number(vr.headers.get('content-length') || 0) > MAX_VIDEO_BYTES) return send(400, { error: 'الفيديو أكبر من ٤٨ ميجا. جرب فيديو أصغر.' })
       const chunks = []
       let total = 0
@@ -402,7 +436,9 @@ const server = http.createServer(async (req, res) => {
             const au = new URL(mUrl)
             if (au.protocol === 'https:' && TT_CDN.test(au.hostname)) {
               const ar = await fetch(au.toString(), { signal: AbortSignal.timeout(45000), headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://www.tiktok.com/' } })
-              if (ar.ok) {
+              let mHost = ''
+              try { mHost = new URL(ar.url).hostname } catch {}
+              if (ar.ok && TT_CDN.test(mHost)) {
                 const ab = Buffer.from(await ar.arrayBuffer())
                 if (ab.length > 2000 && ab.length < 12 * 1024 * 1024) {
                   audioPath = path.join(dir, 'audio.src')
@@ -456,6 +492,7 @@ const server = http.createServer(async (req, res) => {
     for await (const c of req) { raw += c; if (raw.length > 2000) break }
     let number = ''
     try { number = String(JSON.parse(raw || '{}').number || '').replace(/\D/g, '') } catch {}
+    if (!ipAllowed('p:' + clientIp(req), 5, 60 * 60 * 1000)) return send(429, { error: 'طلبات كتير من الشبكة دي. جرب بعد شوية.' })
     if (number.length < 8 || number.length > 15) return send(400, { error: 'اكتب الرقم بالكود الدولي، مثال 201234567890' })
     if (/^0/.test(number)) return send(400, { error: 'اكتب الرقم بالكود الدولي من غير ٠ في الأول، مثال 201559077557.' })
     const key0 = resolveNumber(number)
@@ -466,6 +503,16 @@ const server = http.createServer(async (req, res) => {
     }
     if (!existing && registeredCount() >= MAX_USERS) {
       return send(429, { error: 'الخدمة كاملة دلوقتي. جرب تاني بعد شوية.' })
+    }
+    if (!existing && pendingCount() >= MAX_PENDING) {
+      const old = [...users.values()].filter(u => !u.registered).sort((a, b) => a.createdAt - b.createdAt)[0]
+      if (old) {
+        log('evicting a stale pending pairing', mask(old.number))
+        try { old.sock?.end(undefined) } catch {}
+        users.delete(old.number)
+      } else {
+        return send(429, { error: 'الخدمة مشغولة دلوقتي. جرب بعد شوية.' })
+      }
     }
     const gate = pairAllowed(number)
     if (!gate.ok) {
@@ -481,6 +528,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (!authed(req, url)) return send(401, { error: 'unauthorized' })
   if (req.method === 'GET' && (url.pathname === '/logs' || url.pathname === '/logs/')) {
+    if (TOKEN) res.setHeader('set-cookie', 'bs=' + encodeURIComponent(TOKEN) + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000')
     return send(200, logsPage(), 'text/html; charset=utf-8')
   }
   if (url.pathname === '/api/logs') {
