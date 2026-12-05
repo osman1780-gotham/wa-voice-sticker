@@ -65,7 +65,11 @@ const cookieOf = (req, name) => {
 }
 // The owner can still open /logs?t=<token>. That visit drops an HttpOnly cookie so the
 // token stops travelling in the URL afterwards; header auth keeps working for tooling.
-const authed = (req, url) => tokenOk(url.searchParams.get('t') || '') || tokenOk(req.headers['x-control-token'] || '') || tokenOk(cookieOf(req, 'bs'))
+// anon=1 forces the anonymous view, so the self-test page can check it from any browser
+const authed = (req, url) => {
+  if (url.searchParams.get('anon') === '1') return false
+  return tokenOk(url.searchParams.get('t') || '') || tokenOk(req.headers['x-control-token'] || '') || tokenOk(cookieOf(req, 'bs'))
+}
 
 // proves "this browser linked that number": an HMAC the pairing browser alone is handed
 const stickerKey = (u) => crypto.createHmac('sha256', TOKEN || 'no-token').update(String(u.number) + ':' + String(u.secret || '')).digest('hex').slice(0, 32)
@@ -434,12 +438,12 @@ function J(u, o) {
   done(r3, ok3, ok3 ? 'اللينك الغريب اترفض قبل أي تنزيل.' : 'الرد كان ' + bu.s + '.');
 
   var r4 = mkRow('أرقام المستخدمين مش ظاهرة لأي زائر');
-  var ss = await J('/api/status');
+  var ss = await J('/api/status?anon=1');
   var ok4 = ss.s === 200 && ss.b && !('users' in ss.b);
   done(r4, ok4, ok4 ? 'الزائر العادي بياخد رد فاضي من غير عدد المستخدمين.' : 'الرد فيه بيانات زيادة.');
 
   var r5 = mkRow('السجل وصفحة التحكم مقفولين من غير الكود');
-  var a1 = await J('/api/logs'), a2 = await J('/logs');
+  var a1 = await J('/api/logs?anon=1'), a2 = await J('/logs?anon=1');
   var ok5 = a1.s === 401 && a2.s === 401;
   done(r5, ok5, ok5 ? 'الاتنين رجعوا 401 من غير الكود.' : 'الردود كانت ' + a1.s + ' و ' + a2.s + '.');
 
