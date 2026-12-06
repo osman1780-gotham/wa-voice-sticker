@@ -43,6 +43,15 @@ const LAUNCHED_AT = process.env.LAUNCHED_AT || '2026-12-05'
 // all-time sticker count, kept next to the sessions on the Railway volume so restarts do not reset it
 const STATS_FILE = process.env.STATS_FILE || path.join(path.dirname(SESSIONS_DIR), 'stats.json')
 
+// Telegram support relay: visitors of the contact page write to a support bot,
+// and every message is copied into the owner's Telegram chat.
+const TG_SUPPORT_TOKEN = process.env.TG_SUPPORT_TOKEN || ''
+const TG_SUPPORT_OWNER = process.env.TG_SUPPORT_OWNER || ''
+const TG_SUPPORT_SECRET = process.env.TG_SUPPORT_SECRET || ''
+const supportHits = new Map()
+const SUPPORT_WINDOW_MS = 10 * 60 * 1000
+const SUPPORT_MAX_PER_WINDOW = 6
+
 const logger = pino({ level: process.env.LOG_LEVEL || 'warn' })
 const log = (...a) => console.log(new Date().toISOString(), ...a)
 
@@ -487,6 +496,72 @@ function J(u, o) {
 </script>
 </body></html>`
 
+function readRawBody(req, limit = 200000) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', c => {
+      size += c.length
+      if (size > limit) { reject(new Error('too large')); req.destroy(); return }
+      chunks.push(c)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}
+
+async function tgSupport(method, payload) {
+  try {
+    const r = await fetch('https://api.telegram.org/bot' + TG_SUPPORT_TOKEN + '/' + method, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+    const body = await r.json().catch(() => ({}))
+    if (!body.ok) log('support telegram error', method, JSON.stringify(body).slice(0, 200))
+    return body
+  } catch (e) {
+    log('support telegram failed', method, String(e?.message || e).slice(0, 200))
+    return { ok: false }
+  }
+}
+
+async function handleSupportUpdate(update) {
+  if (!TG_SUPPORT_TOKEN || !TG_SUPPORT_OWNER) return
+  const msg = update.message || update.edited_message
+  if (!msg || !msg.chat) return
+  const chatId = String(msg.chat.id)
+  if (chatId === String(TG_SUPPORT_OWNER)) return // the owner's own messages are never relayed
+
+  const now = Date.now()
+  const seen = (supportHits.get(chatId) || []).filter(t => now - t < SUPPORT_WINDOW_MS)
+  if (seen.length >= SUPPORT_MAX_PER_WINDOW) return
+  seen.push(now)
+  supportHits.set(chatId, seen)
+
+  const from = msg.from || {}
+  const who = [from.first_name, from.last_name].filter(Boolean).join(' ') || 'زائر'
+  const handle = from.username ? '@' + from.username : 'بدون يوزر'
+  const header = 'رسالة من ' + who + ' (' + handle + ')\nchat id: ' + chatId + '\n—————'
+
+  const copied = await tgSupport('copyMessage', {
+    chat_id: TG_SUPPORT_OWNER,
+    from_chat_id: chatId,
+    message_id: msg.message_id
+  })
+  if (!copied.ok) {
+    const text = msg.text || msg.caption || '(رسالة من نوع مش مدعوم)'
+    await tgSupport('sendMessage', { chat_id: TG_SUPPORT_OWNER, text: header + '\n' + text })
+  } else {
+    await tgSupport('sendMessage', { chat_id: TG_SUPPORT_OWNER, text: header, reply_to_message_id: copied.result.message_id })
+  }
+
+  if (!msg.reply_mark) {
+    await tgSupport('sendMessage', { chat_id: chatId, text: 'وصلت رسالتك ✅ هنرد عليك هنا في أقرب وقت.' })
+  }
+  log('support relayed', chatId)
+}
+
 const handleRequest = async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
   const send = (code, body, type = 'application/json') => {
@@ -501,11 +576,24 @@ const handleRequest = async (req, res) => {
     res.end(typeof body === 'string' ? body : JSON.stringify(body))
   }
   if (url.pathname === '/health') return send(200, 'ok', 'text/plain')
+  // Telegram webhook for the support bot (no auth: Telegram cannot send our token)
+  if (url.pathname.startsWith('/tg/')) {
+    if (!TG_SUPPORT_SECRET || url.pathname !== '/tg/' + TG_SUPPORT_SECRET) return send(404, { error: 'not found' })
+    if (req.method !== 'POST') return send(405, { error: 'method not allowed' })
+    let raw = ''
+    try { raw = await readRawBody(req) } catch { return send(413, { error: 'too large' }) }
+    send(200, 'ok', 'text/plain')
+    try {
+      handleSupportUpdate(JSON.parse(raw)).catch(e => log('support update failed', String(e?.message || e).slice(0, 200)))
+    } catch {}
+    return
+  }
   // the static site lives in ./web; if the folder is missing we fall back to the built-in page
   {
     const WEB_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/ui.js': 'ui.js', '/demo.js': 'demo.js',
       '/robots.txt': 'robots.txt', '/sitemap.xml': 'sitemap.xml', '/og-image.png': 'og-image.png', '/favicon.svg': 'favicon.svg',
-      '/how-to-voice-sticker': 'how-to-voice-sticker.html', '/tiktok-to-sticker': 'tiktok-to-sticker.html', '/faq': 'faq.html' }
+      '/how-to-voice-sticker': 'how-to-voice-sticker.html', '/tiktok-to-sticker': 'tiktok-to-sticker.html', '/faq': 'faq.html',
+      '/contact': 'contact.html' }
     const WEB_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' }
     const name = WEB_FILES[url.pathname]
     if (name && (req.method === 'GET' || req.method === 'HEAD')) {
