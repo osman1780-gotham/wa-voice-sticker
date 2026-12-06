@@ -37,6 +37,12 @@ const PAIR_COOLDOWN_MS = Number(process.env.PAIR_COOLDOWN_MS || 10 * 60 * 1000)
 const PAIR_HOURLY_MAX = Number(process.env.PAIR_HOURLY_MAX || 3)
 const PENDING_TTL_MS = Number(process.env.PENDING_TTL_MS || 15 * 60 * 1000)
 
+const STARTED_AT = Date.now()
+// the day the bot first went live (first Railway deploy of this service); stable across restarts
+const LAUNCHED_AT = process.env.LAUNCHED_AT || '2026-12-05'
+// all-time sticker count, kept next to the sessions on the Railway volume so restarts do not reset it
+const STATS_FILE = process.env.STATS_FILE || path.join(path.dirname(SESSIONS_DIR), 'stats.json')
+
 const logger = pino({ level: process.env.LOG_LEVEL || 'warn' })
 const log = (...a) => console.log(new Date().toISOString(), ...a)
 
@@ -91,6 +97,23 @@ async function getVersion() {
 async function ensureDirs() {
   await fs.mkdir(SESSIONS_DIR, { recursive: true })
   await fs.mkdir(WORK_DIR, { recursive: true })
+}
+
+let stickersTotal = 0
+async function loadStats() {
+  try {
+    const j = JSON.parse(await fs.readFile(STATS_FILE, 'utf8'))
+    if (Number.isFinite(j && j.stickers)) stickersTotal = Math.max(0, Math.floor(j.stickers))
+  } catch {}
+}
+async function bumpStickers() {
+  stickersTotal += 1
+  try {
+    await fs.mkdir(path.dirname(STATS_FILE), { recursive: true })
+    await fs.writeFile(STATS_FILE, JSON.stringify({ stickers: stickersTotal }))
+  } catch (e) {
+    log('stats write failed', e && e.message)
+  }
 }
 
 // the pre-multi-user folder becomes the bot number's folder, so his pairing carries over
@@ -611,6 +634,7 @@ const handleRequest = async (req, res) => {
       } else {
         await u.sock.sendMessage(jid, { sticker })
       }
+      await bumpStickers()
       log('sent sticker from page', JSON.stringify({ number: u.number.slice(-3), seconds: r2.seconds, bytes: r2.bytes, audio: r2.hasAudio, audioBytes: r2.audioBytes, inputAudio: !!inInfo.hasAudio, music: !!audioPath }))
       pushEvent('ok', 'ملصق من لينك لـ ' + mask(u.number) + ': ' + Math.round(r2.bytes / 1024) + ' كيلو' + (r2.hasAudio ? '، بصوت' : '، من غير صوت'))
       return send(200, { ok: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, audioBytes: r2.audioBytes, trimmed })
@@ -623,8 +647,12 @@ const handleRequest = async (req, res) => {
   }
   if (url.pathname === '/api/status') {
     // the page only needs to know the bot is up; the counts are for the owner
-    if (!authed(req, url)) return send(200, { ok: true })
-    return send(200, { users: registeredCount(), connected: connectedCount() })
+    const uptimeSeconds = Math.max(0, Math.floor((Date.now() - STARTED_AT) / 1000))
+    const startedAt = new Date(STARTED_AT).toISOString()
+    const launchedAt = LAUNCHED_AT
+    const stickers = stickersTotal
+    if (!authed(req, url)) return send(200, { ok: true, uptimeSeconds, startedAt, launchedAt, stickers })
+    return send(200, { users: registeredCount(), connected: connectedCount(), uptimeSeconds, startedAt, launchedAt, stickers })
   }
   if (url.pathname === '/api/pair' && req.method === 'POST') {
     let raw = ''
@@ -744,6 +772,7 @@ setInterval(() => {
 
 const boot = async () => {
   await ensureDirs()
+  await loadStats()
   await migrateLegacy()
   const entries = await fs.readdir(SESSIONS_DIR, { withFileTypes: true }).catch(() => [])
   for (const e of entries) {
