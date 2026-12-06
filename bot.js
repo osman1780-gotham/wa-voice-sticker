@@ -501,6 +501,33 @@ const handleRequest = async (req, res) => {
     res.end(typeof body === 'string' ? body : JSON.stringify(body))
   }
   if (url.pathname === '/health') return send(200, 'ok', 'text/plain')
+  // the static site lives in ./web; if the folder is missing we fall back to the built-in page
+  {
+    const WEB_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/ui.js': 'ui.js', '/demo.js': 'demo.js',
+      '/robots.txt': 'robots.txt', '/sitemap.xml': 'sitemap.xml', '/og-image.png': 'og-image.png', '/favicon.svg': 'favicon.svg' }
+    const WEB_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' }
+    const name = WEB_FILES[url.pathname]
+    if (name && (req.method === 'GET' || req.method === 'HEAD')) {
+      try {
+        // assets live in ./web; og-image.png may also sit at the repo root
+        let buf = null
+        for (const cand of ['./web/' + name, './' + name]) {
+          try { buf = await fs.readFile(new URL(cand, import.meta.url)); break } catch {}
+        }
+        if (!buf) throw new Error('missing ' + name)
+        const type = WEB_TYPES[path.extname(name).toLowerCase()] || 'application/octet-stream'
+        res.writeHead(200, {
+          'content-type': type,
+          'cache-control': name === 'index.html' ? 'no-store' : 'public, max-age=300',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+          'x-frame-options': 'DENY',
+          'strict-transport-security': 'max-age=31536000; includeSubDomains'
+        })
+        return res.end(req.method === 'HEAD' ? undefined : buf)
+      } catch (e) { log('web file missing, falling back to built-in page', name, e && e.message) }
+    }
+  }
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
     return send(200, page({}), 'text/html; charset=utf-8')
   }
@@ -695,6 +722,29 @@ const handleRequest = async (req, res) => {
     if (code && fresh) res.setHeader('set-cookie', 'bsk=' + stickerKey(fresh) + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000')
     if (!code) return send(504, { error: 'السيرفر مش قادر يطلع كود دلوقتي. جرب تاني بعد شوية.' })
     return send(200, { code })
+  }
+  if (url.pathname === '/api/unlink' && req.method === 'POST') {
+    let raw = ''
+    for await (const c of req) { raw += c; if (raw.length > 1000) break }
+    let number = ''
+    try { number = String(JSON.parse(raw || '{}').number || '').replace(/\D/g, '') } catch {}
+    const key = users.has(number) ? number : null
+    const u = key ? users.get(key) : null
+    if (!u || !u.registered) return send(404, { error: 'الرقم ده مش مربوط أصلًا.' })
+    // only the browser that linked this number can unlink it
+    if (!authed(req, url) && (!u.secret || cookieOf(req, 'bsk') !== stickerKey(u))) {
+      return send(403, { error: 'الفصل لازم يتم من نفس المتصفح اللي ربط الرقم.' })
+    }
+    try { await u.sock?.logout() } catch {}
+    try { u.sock?.end(undefined) } catch {}
+    await fs.rm(u.dir, { recursive: true, force: true }).catch(() => {})
+    u.sock = null
+    u.connection = 'logged_out'
+    u.registered = false
+    users.delete(u.number)
+    log('unlinked by owner', mask(u.number))
+    pushEvent('warn', 'فصل الرقم ' + mask(u.number) + ' من الصفحة')
+    return send(200, { ok: true })
   }
   if (url.pathname === '/api/whoami') {
     return send(200, { owner: authed(req, url) })
