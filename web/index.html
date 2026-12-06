@@ -198,6 +198,18 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
 
 .hide{display:none!important}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* share + example */
+.sharebtn{display:block;text-align:center;text-decoration:none;margin-top:14px;padding:16px 18px;border-radius:12px;background:#25D366;color:#04301a;font-weight:800;font-size:16px}
+.sharebtn:active{transform:scale(.985)}
+.ex{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center;margin:16px 0 0}
+@media (max-width:420px){.ex{gap:6px}}
+.exbox{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:10px 8px;text-align:center}
+.exbox .cap{display:block;margin-top:6px;font-size:11.5px;color:var(--muted);line-height:1.4}
+.exarrow{color:var(--line-2);font-size:20px;line-height:1}
+.exnote{margin:12px 0 0;font-size:12px;color:var(--muted)}
+.flinks{display:flex;flex-wrap:wrap;gap:8px;margin:26px 0 0;padding:0;list-style:none}
+.flinks a{display:inline-block;font-size:13px;text-decoration:none;background:var(--soft);color:var(--accent);padding:7px 12px;border-radius:999px;font-weight:600}
 </style>
 </head>
 <body>
@@ -317,6 +329,42 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
     </div>
   </section>
 
+
+  <section class="panel">
+    <h2>إزاي بيشتغل</h2>
+    <p class="sub">فيديو واحد، وبيرجعلك ملصق متحرك بصوته في نفس الشات.</p>
+    <div class="ex" aria-hidden="true">
+      <div class="exbox">
+        <svg viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="فيديو">
+          <rect x="4" y="10" width="56" height="44" rx="10" fill="#FFE6D8" stroke="#FF8A5C" stroke-width="2"/>
+          <circle cx="32" cy="32" r="12" fill="#FF8A5C"/>
+          <path d="M29 26.5v11l9-5.5-9-5.5z" fill="#FFFDF8"/>
+        </svg>
+        <span class="cap">الفيديو اللي بتبعته</span>
+      </div>
+      <span class="exarrow">←</span>
+      <div class="exbox">
+        <svg viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="ملصق بصوت">
+          <rect x="4" y="10" width="56" height="44" rx="10" fill="#E8EFEA" stroke="#0A5C4A" stroke-width="2"/>
+          <g fill="#0A5C4A"><rect x="16" y="30" width="4" height="8" rx="2"/><rect x="24" y="26" width="4" height="16" rx="2"/><rect x="32" y="22" width="4" height="24" rx="2"/><rect x="40" y="28" width="4" height="12" rx="2"/></g>
+        </svg>
+        <span class="cap">الملصق اللي بيرجع</span>
+      </div>
+    </div>
+    <p class="exnote">مثال توضيحي للشكل بس — مش ملصق حقيقي.</p>
+  </section>
+
+  <section class="panel">
+    <h2>ابعتها لصاحبك</h2>
+    <p class="sub">حد سألك «إزاي بتعمل الملصقات دي؟» ابعتله الموقع على واتساب.</p>
+    <a class="sharebtn" href="https://wa.me/?text=%D8%B3%D8%AA%D9%8A%D9%83%D8%B1%20%D8%A8%D8%B5%D9%88%D8%AA%20%E2%80%94%20%D8%A7%D8%A8%D8%B9%D8%AA%20%D8%A3%D9%8A%20%D9%81%D9%8A%D8%AF%D9%8A%D9%88%20%D9%84%D9%86%D9%81%D8%B3%D9%83%20%D8%B9%D9%84%D9%89%20%D9%88%D8%A7%D8%AA%D8%B3%D8%A7%D8%A8%20%D9%88%D9%8A%D8%B1%D8%AC%D8%B9%D9%84%D9%83%20%D9%85%D9%84%D8%B5%D9%82%20%D9%85%D8%AA%D8%AD%D8%B1%D9%83%20%D8%A8%D8%B5%D9%88%D8%AA%D9%87%3A%20https%3A%2F%2Fbot.wav.dpdns.org%2F" target="_blank" rel="noopener">شارك على واتساب</a>
+  </section>
+
+  <ul class="flinks">
+    <li><a href="/how-to-voice-sticker">إزاي تعمل ملصق بصوتك</a></li>
+    <li><a href="/tiktok-to-sticker">فيديو تيك توك لملصق</a></li>
+    <li><a href="/faq">أسئلة شائعة</a></li>
+  </ul>
   <footer>البوت بيشتغل على رقمك بس، ومش بيبعت رسايل لحد غيرك.</footer>
 </div>
 <script src="app.js"></script>
