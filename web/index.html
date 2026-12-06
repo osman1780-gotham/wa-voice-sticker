@@ -214,6 +214,13 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
 .flinks{display:flex;flex-wrap:wrap;gap:8px;margin:26px 0 0;padding:0;list-style:none}
 .flinks a{display:inline-block;font-size:13px;text-decoration:none;background:var(--soft);color:var(--accent);padding:7px 12px;border-radius:999px;font-weight:600}
 .lang{font-size:13px;font-weight:700;text-decoration:none;color:var(--accent);border:1px solid var(--line);background:var(--card);padding:5px 10px;border-radius:999px;margin-inline-start:auto}
+[dir=ltr] .bar,[dir=ltr] .wrap{text-align:left}
+[dir=ltr] .lang{margin-left:auto;margin-right:0}
+[dir=ltr] .hintline,[dir=ltr] .steps li,[dir=ltr] .chips{text-align:left}
+[dir=ltr] .bar{flex-wrap:wrap}
+[dir=ltr] .brand{flex:none}
+[dir=ltr] .brand b{white-space:nowrap}
+[dir=ltr] .status{order:3;flex:1 1 100%;justify-content:center}
 </style>
 </head>
 <body>
@@ -227,7 +234,7 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
       <b>ستيكر بصوت</b>
     </div>
     <div id="status" class="status"><span class="dot"></span><span id="statusText">جاري التحقق…</span></div>
-  <a class="lang" href="/en" hreflang="en" lang="en">EN</a>
+  <button type="button" id="langBtn" class="lang">EN</button>
 </header>
 
   <section class="hero">
@@ -373,6 +380,7 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
   </ul>
   <footer>البوت بيشتغل على رقمك بس، ومش بيبعت رسايل لحد غيرك.</footer>
 </div>
+<script src="/i18n.js"></script>
 <script src="app.js"></script>
 <script src="ui.js"></script>
 <script src="demo.js?v=18"></script>
