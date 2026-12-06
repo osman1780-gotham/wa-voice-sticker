@@ -29,7 +29,7 @@ $('go').addEventListener('click', async function () {
   if (number.length < 8) { $('err').textContent = 'اكتب الرقم بالكود الدولي، مثال 201234567890'; show('err', true); return }
   busy = true; $('go').disabled = true; $('go').textContent = 'بجهز الكود…'
   try {
-    var r = await fetch('/api/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: number }) })
+    var r = await fetch('/api/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: number, lang: (window.BS && BS.lang()) || 'ar' }) })
     var j = await r.json()
     if (j.code) {
       $('code').textContent = j.code.replace(/(\d{4})(\d{4})/, '$1-$2')
@@ -64,7 +64,7 @@ $('ttgo').addEventListener('click', async function () {
     var s = await fetch('/api/session?number=' + encodeURIComponent(number)).then(function (r) { return r.json() })
     if (!s.paired) { ttSay('الرقم ده مش مربوط لسه. اكتبه بالكود الدولي زي 201559077557 من غير ٠ في الأول، أو اربط رقمك من فوق.'); $('num').focus(); return }
     if (!s.connected) { ttSay('الرقم مربوط بس مش متصل دلوقتي. افتح واتساب من الموبايل واستنى ثانية وجرب تاني.'); return }
-    var r = await fetch('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: link, number: number }) })
+    var r = await fetch('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: link, number: number, lang: (window.BS && BS.lang()) || 'ar' }) })
     var j = await r.json()
     if (j.ok) {
       var msg = 'تم ✅ الملصق في شات «رسالة لنفسك»'
