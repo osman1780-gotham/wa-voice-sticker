@@ -126,11 +126,12 @@
     var t = text.trim()
     if (!t) return null
     if (EN[t] !== undefined) return text.replace(t, EN[t])
+    var norm = t.replace(/[٠-٩]/g, function (c) { return String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)) })
     for (var i = 0; i < RULES.length; i++) {
-      if (RULES[i][0].test(t)) {
+      if (RULES[i][0].test(norm)) {
         var out = typeof RULES[i][1] === 'function'
-          ? t.replace(RULES[i][0], RULES[i][1])
-          : t.replace(RULES[i][0], RULES[i][1])
+          ? norm.replace(RULES[i][0], RULES[i][1])
+          : norm.replace(RULES[i][0], RULES[i][1])
         return text.replace(t, out)
       }
     }
