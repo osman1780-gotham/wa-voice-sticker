@@ -100,13 +100,18 @@
   for (var k in EN) REVERSE[EN[k]] = k
 
   /* messages built at runtime, matched by shape */
+  var AR_MONTH_EN = { 'يناير': 'January', 'فبراير': 'February', 'مارس': 'March', 'أبريل': 'April', 'مايو': 'May', 'يونيو': 'June', 'يوليو': 'July', 'أغسطس': 'August', 'سبتمبر': 'September', 'أكتوبر': 'October', 'نوفمبر': 'November', 'ديسمبر': 'December' }
+
   var RULES = [
     [/^حصلت مشكلة \(كود (\d+)\)، جرب تاني$/, 'Something went wrong (code $1), try again'],
     [/^ناقص (\d+) رقم كمان، والكود الدولي في الأول$/, '$1 more digits needed, with the country code first'],
     [/^تم ✅ الملصق في شات «رسالة لنفسك» — أول (\d+) ثواني من الفيديو\.$/, 'Done ✅ the sticker is in your "Message yourself" chat, first $1 seconds of the video.'],
     [/^تم ✅ الملصق في شات «رسالة لنفسك» \((\d+) ثانية\)\.$/, 'Done ✅ the sticker is in your "Message yourself" chat ($1 seconds).'],
     [/^تم ✅ الملصق في شات «رسالة لنفسك»، بصوت\.$/, 'Done ✅ the sticker is in your "Message yourself" chat, with sound.'],
-    [/^تم ✅ الملصق في شات «رسالة لنفسك» — الفيديو ده مفيهوش صوت، فالملصق ساكت\.$/, 'Done ✅ the sticker is in your "Message yourself" chat. That video had no sound, so the sticker is silent.']
+    [/^تم ✅ الملصق في شات «رسالة لنفسك» — الفيديو ده مفيهوش صوت، فالملصق ساكت\.$/, 'Done ✅ the sticker is in your "Message yourself" chat. That video had no sound, so the sticker is silent.'],
+    [/^(\d+) ملصق اتعمل لحد دلوقتي$/, '$1 sticker made so far'],
+    [/^(\d+) ملصق اتعملوا لحد دلوقتي$/, '$1 stickers made so far'],
+    [/^شغال من (\d+) ([ء-ي]+)$/, function (m) { return 'running since ' + m[1] + ' ' + (AR_MONTH_EN[m[2]] || m[2]) }]
   ]
 
   var lang = 'ar'
@@ -122,7 +127,12 @@
     if (!t) return null
     if (EN[t] !== undefined) return text.replace(t, EN[t])
     for (var i = 0; i < RULES.length; i++) {
-      if (RULES[i][0].test(t)) return text.replace(t, t.replace(RULES[i][0], RULES[i][1]))
+      if (RULES[i][0].test(t)) {
+        var out = typeof RULES[i][1] === 'function'
+          ? t.replace(RULES[i][0], RULES[i][1])
+          : t.replace(RULES[i][0], RULES[i][1])
+        return text.replace(t, out)
+      }
     }
     return null
   }
