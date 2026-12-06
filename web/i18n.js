@@ -112,9 +112,9 @@
     [/^تم ✅ الملصق في شات «رسالة لنفسك» — الفيديو ده مفيهوش صوت، فالملصق ساكت\.$/, 'Done ✅ the sticker is in your "Message yourself" chat. That video had no sound, so the sticker is silent.'],
     [/^(\d+) ملصق اتعمل لحد دلوقتي$/, '$1 sticker made so far'],
     [/^(\d+) ملصق اتعملوا لحد دلوقتي$/, '$1 stickers made so far'],
-    [/^شغال من (\d+) ([ء-ي]+)$/, function (m) {
-      var idx = AR_MONTH_LIST.indexOf(m[2])
-      return 'running since ' + m[1] + (idx >= 0 ? '/' + (idx + 1) : '')
+    [/^شغال من (\d+) ([ء-ي]+)$/, function (full, day, month) {
+      var idx = AR_MONTH_LIST.indexOf(month)
+      return 'running since ' + day + (idx >= 0 ? '/' + (idx + 1) : '')
     }]
   ]
 
