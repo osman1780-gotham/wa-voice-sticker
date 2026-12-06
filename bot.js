@@ -514,6 +514,9 @@ const handleRequest = async (req, res) => {
         for (const cand of ['./web/' + name, './' + name]) {
           try { buf = await fs.readFile(new URL(cand, import.meta.url)); break } catch {}
         }
+        if (!buf && name === 'og-image.png') {
+          try { buf = Buffer.from((await fs.readFile(new URL('./web/og-image.b64', import.meta.url), 'utf8')).trim(), 'base64') } catch {}
+        }
         if (!buf) throw new Error('missing ' + name)
         const type = WEB_TYPES[path.extname(name).toLowerCase()] || 'application/octet-stream'
         res.writeHead(200, {
