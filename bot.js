@@ -593,7 +593,10 @@ const handleRequest = async (req, res) => {
     const WEB_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/ui.js': 'ui.js', '/demo.js': 'demo.js',
       '/robots.txt': 'robots.txt', '/sitemap.xml': 'sitemap.xml', '/og-image.png': 'og-image.png', '/favicon.svg': 'favicon.svg',
       '/how-to-voice-sticker': 'how-to-voice-sticker.html', '/tiktok-to-sticker': 'tiktok-to-sticker.html', '/faq': 'faq.html',
-      '/contact': 'contact.html' }
+      '/contact': 'contact.html',
+      '/en': 'en/index.html', '/en/': 'en/index.html',
+      '/en/how-to-voice-sticker': 'en/how-to-voice-sticker.html',
+      '/en/tiktok-to-sticker': 'en/tiktok-to-sticker.html', '/en/faq': 'en/faq.html' }
     const WEB_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' }
     const name = WEB_FILES[url.pathname]
     if (name && (req.method === 'GET' || req.method === 'HEAD')) {
