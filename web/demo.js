@@ -413,7 +413,7 @@
   if (statusText && liveStatus) {
     var sync = function () {
       var txt = statusText.textContent || '';
-      var ok = txt.indexOf('شغال') !== -1;
+      var ok = txt.indexOf('شغال') !== -1 || /online/i.test(txt);
       liveStatus.textContent = ok ? 'البوت شغال دلوقتي' : 'البوت مش متاح دلوقتي';
       livePill.classList.toggle('off', !ok);
     };
