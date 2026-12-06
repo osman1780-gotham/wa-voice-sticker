@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /logs
+Disallow: /selftest
+Disallow: /api/
+Disallow: /status
+
+Sitemap: https://bot.wav.dpdns.org/sitemap.xml
