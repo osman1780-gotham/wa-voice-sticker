@@ -61,6 +61,8 @@ const TG_SUPPORT_TOKEN = process.env.TG_SUPPORT_TOKEN || ''
 const TG_SUPPORT_OWNER = process.env.TG_SUPPORT_OWNER || ''
 const TG_SUPPORT_SECRET = process.env.TG_SUPPORT_SECRET || ''
 const supportHits = new Map()
+// owner-chat message id -> the visitor chat it came from, so a Telegram reply can go back
+const supportMap = new Map()
 const SUPPORT_WINDOW_MS = 10 * 60 * 1000
 const SUPPORT_MAX_PER_WINDOW = 6
 
@@ -543,7 +545,30 @@ async function handleSupportUpdate(update) {
   const msg = update.message || update.edited_message
   if (!msg || !msg.chat) return
   const chatId = String(msg.chat.id)
-  if (chatId === String(TG_SUPPORT_OWNER)) return // the owner's own messages are never relayed
+
+  // the owner replying (Telegram Reply) on a relayed message goes back to that visitor
+  if (chatId === String(TG_SUPPORT_OWNER)) {
+    const quoted = msg.reply_to_message
+    if (!quoted) return
+    let target = supportMap.get(quoted.message_id)
+    if (!target) {
+      const m = /chat id:\s*(\d{5,20})/.exec(quoted.text || quoted.caption || '')
+      if (m) target = m[1]
+    }
+    if (!target) {
+      log('support reply has no visitor to go to', quoted.message_id)
+      return
+    }
+    const replyText = msg.text || msg.caption || ''
+    if (!replyText) return
+    const sent = await tgSupport('sendMessage', { chat_id: target, text: replyText })
+    if (!sent.ok) {
+      await tgSupport('sendMessage', { chat_id: TG_SUPPORT_OWNER, text: 'الرد مش راح للزائر. يمكن الزائر قافل المحادثة مع البوت.', reply_to_message_id: msg.message_id })
+    } else {
+      log('support reply forwarded to', target)
+    }
+    return
+  }
 
   const now = Date.now()
   const seen = (supportHits.get(chatId) || []).filter(t => now - t < SUPPORT_WINDOW_MS)
@@ -563,9 +588,12 @@ async function handleSupportUpdate(update) {
   })
   if (!copied.ok) {
     const text = msg.text || msg.caption || '(رسالة من نوع مش مدعوم)'
-    await tgSupport('sendMessage', { chat_id: TG_SUPPORT_OWNER, text: header + '\n' + text })
+    const h = await tgSupport('sendMessage', { chat_id: TG_SUPPORT_OWNER, text: header + '\n' + text })
+    if (h.ok && h.result) supportMap.set(h.result.message_id, chatId)
   } else {
-    await tgSupport('sendMessage', { chat_id: TG_SUPPORT_OWNER, text: header, reply_to_message_id: copied.result.message_id })
+    supportMap.set(copied.result.message_id, chatId)
+    const h = await tgSupport('sendMessage', { chat_id: TG_SUPPORT_OWNER, text: header, reply_to_message_id: copied.result.message_id })
+    if (h.ok && h.result) supportMap.set(h.result.message_id, chatId)
   }
 
   if (!msg.reply_mark) {
