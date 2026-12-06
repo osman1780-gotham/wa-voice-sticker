@@ -42,6 +42,18 @@ const STARTED_AT = Date.now()
 const LAUNCHED_AT = process.env.LAUNCHED_AT || '2026-12-05'
 // all-time sticker count, kept next to the sessions on the Railway volume so restarts do not reset it
 const STATS_FILE = process.env.STATS_FILE || path.join(path.dirname(SESSIONS_DIR), 'stats.json')
+// the language each number picked on the site, so bot replies can follow it
+const LANG_FILE = process.env.LANG_FILE || path.join(path.dirname(SESSIONS_DIR), 'lang.json')
+let LANGS = {}
+async function loadLangs() { try { LANGS = JSON.parse(await fs.readFile(LANG_FILE, 'utf8')) || {} } catch {} }
+function userLang(u) { return (u && (u.lang || LANGS[u.number])) || 'ar' }
+function setLang(u, l) {
+  if (!u || (l !== 'en' && l !== 'ar')) return
+  u.lang = l
+  LANGS[u.number] = l
+  fs.writeFile(LANG_FILE, JSON.stringify(LANGS)).catch(() => {})
+}
+function L(u, ar, en) { return userLang(u) === 'en' ? en : ar }
 
 // Telegram support relay: visitors of the contact page write to a support bot,
 // and every message is copied into the owner's Telegram chat.
@@ -209,7 +221,7 @@ async function handleVideo(u, msg) {
   const dir = path.join(WORK_DIR, u.number + '-' + id)
   try {
     if (Number(video.fileLength || 0) > MAX_VIDEO_BYTES) {
-      await sendText(u, 'الفيديو كبير أوي. ابعت واحد أصغر من ٤٨ ميجا.')
+      await sendText(u, L(u, 'الفيديو كبير أوي. ابعت واحد أصغر من ٤٨ ميجا.', 'That video is too big. Send one under 48 MB.'))
       return
     }
     const dl = (t) => downloadMediaMessage(msg, 'buffer', { timeout: t }, {
@@ -225,7 +237,7 @@ async function handleVideo(u, msg) {
       buf = await dl(300000)
     }
     if (!buf || buf.length > MAX_VIDEO_BYTES) {
-      await sendText(u, 'مش عارف أنزّل الفيديو ده. جرب تبعتو تاني.')
+      await sendText(u, L(u, 'مش عارف أنزّل الفيديو ده. جرب تبعتو تاني.', "I couldn't download that video. Try sending it again."))
       return
     }
     await fs.mkdir(dir, { recursive: true })
@@ -249,7 +261,7 @@ async function handleVideo(u, msg) {
     u.lastError = String(e?.message || e).slice(0, 300)
     log('failed', u.number.slice(-3), u.lastError)
     pushEvent('err', 'خطأ لـ ' + mask(u.number) + ': ' + String(u.lastError).slice(0, 120))
-    try { await sendText(u, 'معلش، الفيديو ده مش راضي يتحول. جرب فيديو تاني.') } catch {}
+    try { await sendText(u, L(u, 'معلش، الفيديو ده مش راضي يتحول. جرب فيديو تاني.', "Sorry, that video won't convert. Try another one.")) } catch {}
   } finally {
     fs.rm(dir, { recursive: true, force: true }).catch(() => {})
   }
@@ -593,7 +605,7 @@ const handleRequest = async (req, res) => {
     const WEB_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/ui.js': 'ui.js', '/demo.js': 'demo.js',
       '/robots.txt': 'robots.txt', '/sitemap.xml': 'sitemap.xml', '/og-image.png': 'og-image.png', '/favicon.svg': 'favicon.svg',
       '/how-to-voice-sticker': 'how-to-voice-sticker.html', '/tiktok-to-sticker': 'tiktok-to-sticker.html', '/faq': 'faq.html',
-      '/contact': 'contact.html',
+      '/contact': 'contact.html', '/i18n.js': 'i18n.js',
       '/en': 'en/index.html', '/en/': 'en/index.html',
       '/en/how-to-voice-sticker': 'en/how-to-voice-sticker.html',
       '/en/tiktok-to-sticker': 'en/tiktok-to-sticker.html', '/en/faq': 'en/faq.html' }
@@ -657,7 +669,8 @@ const handleRequest = async (req, res) => {
     let link = ''
     let number = ''
     let dry = false
-    try { const b = JSON.parse(raw || '{}'); link = String(b.url || '').trim(); number = String(b.number || '').replace(/\D/g, ''); dry = !!b.dry } catch {}
+    let stickerLang = ''
+    try { const b = JSON.parse(raw || '{}'); link = String(b.url || '').trim(); number = String(b.number || '').replace(/\D/g, ''); dry = !!b.dry; stickerLang = String(b.lang || '') } catch {}
     const canDry = !!(dry && tokenOk(req.headers['x-control-token'] || ''))
     if (!/^https?:\/\/([a-z0-9-]+\.)*(tiktok\.com|tiktokv\.com)\//i.test(link)) return send(400, { error: 'حط لينك تيك توك صحيح.' })
     if (!canDry && (number.length < 8 || number.length > 15)) return send(400, { error: 'اكتب رقمك في خانة الربط فوق الأول.' })
@@ -665,6 +678,7 @@ const handleRequest = async (req, res) => {
     // the sticker box has to name the number exactly; suffix matching stays on the pair path
     const key = users.has(number) ? number : null
     const u = key ? users.get(key) : null
+    setLang(u, stickerLang)
     if (!canDry) {
       if (!u || !u.registered) return send(409, { error: 'الرقم ده مش مربوط لسه. اربط رقمك من خطوات الربط فوق، وبعدها ارجع هنا.' })
       if (u.connection !== 'open' || !u.sock) return send(409, { error: 'الرقم مربوط بس مش متصل دلوقتي. افتح واتساب من الموبايل واستنى ثانية وجرب تاني.' })
@@ -780,7 +794,12 @@ const handleRequest = async (req, res) => {
     let raw = ''
     for await (const c of req) { raw += c; if (raw.length > 2000) break }
     let number = ''
-    try { number = String(JSON.parse(raw || '{}').number || '').replace(/\D/g, '') } catch {}
+    let pairLang = ''
+    try {
+      const body = JSON.parse(raw || '{}')
+      number = String(body.number || '').replace(/\D/g, '')
+      pairLang = String(body.lang || '')
+    } catch {}
     if (!ipAllowed('p:' + clientIp(req), 5, 60 * 60 * 1000)) return send(429, { error: 'طلبات كتير من الشبكة دي. جرب بعد شوية.' })
     if (number.length < 8 || number.length > 15) return send(400, { error: 'اكتب الرقم بالكود الدولي، مثال 201234567890' })
     if (/^0/.test(number)) return send(400, { error: 'اكتب الرقم بالكود الدولي من غير ٠ في الأول، مثال 201559077557.' })
@@ -809,6 +828,7 @@ const handleRequest = async (req, res) => {
       return send(429, { error: `استنى ${Math.ceil((gate.wait || 60) / 60)} دقيقة قبل ما تطلب كود جديد.` })
     }
     const u = userFor(number)
+    setLang(u, pairLang)
     u.lastPairAt = Date.now()
     u.pairTimes.push(u.lastPairAt)
     const code = await requestPair(number)
@@ -918,6 +938,7 @@ setInterval(() => {
 const boot = async () => {
   await ensureDirs()
   await loadStats()
+  await loadLangs()
   await migrateLegacy()
   const entries = await fs.readdir(SESSIONS_DIR, { withFileTypes: true }).catch(() => [])
   for (const e of entries) {
