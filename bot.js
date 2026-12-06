@@ -378,7 +378,12 @@ function pairAllowed(number) {
 
 // ---- per-IP rate limiting: the public endpoints are the only way in ----
 const ipHits = new Map()
-const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown'
+const clientIp = (req) => {
+  // the edge appends the real client to whatever X-Forwarded-For the caller sent,
+  // so the last entry is the trustworthy one; the first is attacker-controlled
+  const parts = String(req.headers['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : (req.socket.remoteAddress || 'unknown')
+}
 const ipAllowed = (key, max, windowMs) => {
   const now = Date.now()
   // keep the limiter's own memory bounded even under a flood of distinct addresses
@@ -394,6 +399,16 @@ setInterval(() => {
     if (keep.length) ipHits.set(k, keep); else ipHits.delete(k)
   }
 }, 5 * 60 * 1000).unref?.()
+// the support relay maps are keyed by strangers, so cap them the same way
+const trimMap = (m, max) => {
+  if (m.size <= max) return
+  let n = 0
+  for (const k of m.keys()) { m.delete(k); if (++n >= Math.ceil(max / 2)) break }
+}
+setInterval(() => {
+  trimMap(supportHits, 5000)
+  trimMap(supportMap, 5000)
+}, 10 * 60 * 1000).unref?.()
 const MAX_PENDING = Number(process.env.MAX_PENDING || 3)
 const pendingCount = () => [...users.values()].filter(u => !u.registered).length
 
@@ -835,7 +850,7 @@ const handleRequest = async (req, res) => {
     const existing = key0 ? users.get(key0) : null
     if (existing?.registered) {
       log('pair asked for an already-paired number', mask(existing.number))
-      return send(200, { already: true, connected: existing.connection === 'open', number: existing.number })
+      return send(200, { already: true, connected: existing.connection === 'open', number: authed(req, url) ? existing.number : null })
     }
     if (!existing && registeredCount() >= MAX_USERS) {
       return send(429, { error: 'الخدمة كاملة دلوقتي. جرب تاني بعد شوية.' })
