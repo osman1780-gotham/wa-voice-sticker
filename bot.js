@@ -378,12 +378,7 @@ function pairAllowed(number) {
 
 // ---- per-IP rate limiting: the public endpoints are the only way in ----
 const ipHits = new Map()
-const clientIp = (req) => {
-  // the edge appends the real client to whatever X-Forwarded-For the caller sent,
-  // so the last entry is the trustworthy one; the first is attacker-controlled
-  const parts = String(req.headers['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean)
-  return parts.length ? parts[parts.length - 1] : (req.socket.remoteAddress || 'unknown')
-}
+const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown'
 const ipAllowed = (key, max, windowMs) => {
   const now = Date.now()
   // keep the limiter's own memory bounded even under a flood of distinct addresses
