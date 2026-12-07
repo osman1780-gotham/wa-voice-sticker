@@ -141,6 +141,16 @@ input::placeholder{color:#A9A398;font-weight:400}
 input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(10,92,74,.14)}
 input.good{border-color:rgba(15,122,98,.55)}
 input.bad{border-color:#E2A0A0}
+/* try it before linking */
+.tryout{display:grid;grid-template-columns:auto 1fr;gap:18px;align-items:center;margin-top:18px}
+@media (max-width:620px){.tryout{grid-template-columns:1fr;justify-items:center;text-align:center}}
+.trysticker{width:220px;height:220px;display:block;filter:drop-shadow(0 10px 22px rgba(10,92,74,.14))}
+.tryside{display:grid;gap:10px;justify-items:start;min-width:0}
+@media (max-width:620px){.tryside{justify-items:center}}
+.tryline{margin:0;font-size:13.5px;color:var(--muted)}
+.tryaudio{width:100%;max-width:320px}
+.tryfine{margin:0;font-size:12.5px;color:var(--muted);line-height:1.55}
+.tryside .btn{width:auto;padding:12px 18px}
 /* sticker shape picker */
 .shaperow{display:flex;align-items:center;gap:10px;margin:14px 0 0;flex-wrap:wrap}
 .shapelbl{font-size:13px;color:var(--muted);font-weight:600}
@@ -284,6 +294,36 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
     </div>
   </section>
 
+  <section class="panel try" id="tryPanel">
+    <div class="label">تجربة سريعة</div>
+    <h2>جرّبها من غير ما تربط رقمك</h2>
+    <p class="lead2">ارفع فيديو قصير من موبايلك — ٣ ثواني كفاية — وشوف الملصق بنفسك. من غير رقم، ومن غير ربط، ومفيش حاجة بتتخزن.</p>
+    <div class="shaperow">
+      <span class="shapelbl" id="shapelbl">الشكل</span>
+      <div class="shapes" role="radiogroup" aria-labelledby="shapelbl">
+        <button type="button" class="shapebtn on" id="shapesq" role="radio" aria-checked="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sq" x="4" y="4" width="16" height="16" rx="2.5"/></svg><span>مربع</span>
+        </button>
+        <button type="button" class="shapebtn" id="shapeht" role="radio" aria-checked="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="ht" d="M12 21s-7.2-4.6-9.2-9.1C1.3 8.2 3.2 4.6 6.6 4.2c2-.2 3.9.8 5.4 2.6 1.5-1.8 3.4-2.8 5.4-2.6 3.4.4 5.3 4 3.8 7.7C19.2 16.4 12 21 12 21Z"/></svg><span>قلب</span>
+        </button>
+      </div>
+    </div>
+    <input id="tryfile" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska" class="hide">
+    <button id="trygo" class="btn">اختار فيديو وجرّب</button>
+    <div id="tryhint" class="hintline"></div>
+    <div id="tryerr" class="err hide"></div>
+    <div id="tryout" class="tryout hide">
+      <img id="tryimg" class="trysticker" alt="">
+      <div class="tryside">
+        <p class="tryline" id="tryline">ده شكل الملصق اللي هيتبعت في واتساب.</p>
+        <audio id="tryaudio" class="tryaudio" controls preload="metadata"></audio>
+        <p class="tryfine" id="tryfine">الصوت هنا لوحده، لأن المتصفح مش بيشغّل صوت جوه الملصق. في واتساب بيوصل الصوت جوه الملصق نفسه.</p>
+        <button id="trycta" class="btn ghost">عايزه في واتساب؟ اربط رقمك</button>
+      </div>
+    </div>
+  </section>
+
   <div class="cols">
     <section class="panel" id="pairPanel">
       <h2>نصّب البوت على رقمك</h2>
@@ -343,17 +383,6 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
     <p class="lead2">عندك فيديو على تيك توك وعايزه ملصق؟ الصق اللينك، والبوت ينزّله ويحوّله ملصق بصوته، وينزّله في شات «رسالة لنفسك» على واتساب على طول. الرقم لازم يكون مربوط ومتصل.</p>
     <label class="f" for="tturl">لينك الفيديو</label>
     <input id="tturl" type="url" inputmode="url" autocomplete="off" dir="ltr" placeholder="https://vm.tiktok.com/…">
-    <div class="shaperow">
-      <span class="shapelbl" id="shapelbl">الشكل</span>
-      <div class="shapes" role="radiogroup" aria-labelledby="shapelbl">
-        <button type="button" class="shapebtn on" id="shapesq" role="radio" aria-checked="true">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sq" x="4" y="4" width="16" height="16" rx="2.5"/></svg><span>مربع</span>
-        </button>
-        <button type="button" class="shapebtn" id="shapeht" role="radio" aria-checked="false">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="ht" d="M12 21s-7.2-4.6-9.2-9.1C1.3 8.2 3.2 4.6 6.6 4.2c2-.2 3.9.8 5.4 2.6 1.5-1.8 3.4-2.8 5.4-2.6 3.4.4 5.3 4 3.8 7.7C19.2 16.4 12 21 12 21Z"/></svg><span>قلب</span>
-        </button>
-      </div>
-    </div>
     <button id="ttgo" class="btn ghost">حوّله لملصق وابعته</button>
     <div id="tterr" class="err hide"></div>
     <div id="ttok" class="note ok hide">

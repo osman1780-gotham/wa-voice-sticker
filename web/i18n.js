@@ -7,6 +7,17 @@
 
   var EN = {
     'ستيكر بصوت': 'Voice Sticker',
+    'تجربة سريعة': 'Quick try',
+    'جرّبها من غير ما تربط رقمك': 'Try it without linking your number',
+    'ارفع فيديو قصير من موبايلك — ٣ ثواني كفاية — وشوف الملصق بنفسك. من غير رقم، ومن غير ربط، ومفيش حاجة بتتخزن.': 'Upload a short clip from your phone — 3 seconds is plenty — and see the sticker for yourself. No number, no linking, nothing kept.',
+    'اختار فيديو وجرّب': 'Choose a video and try',
+    'ده شكل الملصق اللي هيتبعت في واتساب.': 'This is the sticker as it arrives in WhatsApp.',
+    'الصوت هنا لوحده، لأن المتصفح مش بيشغّل صوت جوه الملصق. في واتساب بيوصل الصوت جوه الملصق نفسه.': 'The sound is separate here, because browsers do not play audio inside a webp. In WhatsApp the sound arrives inside the sticker itself.',
+    'عايزه في واتساب؟ اربط رقمك': 'Want it in WhatsApp? Link your number',
+    'بحوّل الفيديو… ثانية واحدة.': 'Converting the video… one second.',
+    'تمام ✅ ده الملصق زي ما هيوصل في واتساب.': 'Done ✅ that is the sticker as it arrives in WhatsApp.',
+    'الملف ده مش فيديو. ارفع فيديو mp4 أو mov أو webm.': 'That file is not a video. Upload an mp4, mov or webm.',
+    'الفيديو كبير. ارفع حاجة أصغر من ٨ ميجا.': 'That video is too big. Upload something under 8 MB.',
     'الشكل': 'Shape',
     'مربع': 'Square',
     'قلب': 'Heart',
