@@ -9,8 +9,11 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   jidNormalizedUser,
-  downloadMediaMessage
-} from '@synacwave/baileys'
+  downloadMediaMessage,
+  prepareWAMessageMedia,
+  generateWAMessageFromContent,
+  generateMessageIDV2
+} from '@whiskeysockets/baileys'
 import { makeSoundSticker, probe } from './media.js'
 import { page } from './page.js'
 import { logsPage } from './logs-page.js'
@@ -20,6 +23,33 @@ import ffprobeStatic from 'ffprobe-static'
 import { existsSync } from 'node:fs'
 if (!process.env.FFMPEG_PATH && ffmpegStatic && existsSync(ffmpegStatic)) process.env.FFMPEG_PATH = ffmpegStatic
 if (!process.env.FFPROBE_PATH && ffprobeStatic?.path && existsSync(ffprobeStatic.path)) process.env.FFPROBE_PATH = ffprobeStatic.path
+
+
+// A sound sticker is a normal sticker message with the audio attached on StickerMessage.audioMessage
+// (field 26). Upstream Baileys declares that field, so we build the message ourselves instead of
+// depending on a fork: upload both media to WhatsApp, wire the audio onto the sticker, relay it.
+const isAnimatedWebp = (buf) => Buffer.isBuffer(buf) && buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.includes('ANIM')
+async function sendSoundSticker(sock, jid, { sticker, audio, mimetype = 'audio/ogg; codecs=opus', seconds, isAnimated } = {}, options = {}) {
+  if (!sock || !sock.waUploadToServer) throw new Error('socket is not ready to upload')
+  const stickerBuf = Buffer.isBuffer(sticker) ? sticker : Buffer.from(sticker)
+  const audioBuf = Buffer.isBuffer(audio) ? audio : Buffer.from(audio)
+  if (/opus/i.test(mimetype) && audioBuf.indexOf('OpusHead') < 0) throw new Error('audio must be Ogg/Opus (OpusHead missing)')
+  const upload = sock.waUploadToServer
+  const upOpts = { upload, logger: sock.logger }
+  const stickerUp = await prepareWAMessageMedia({ sticker: stickerBuf }, upOpts)
+  const audioUp = await prepareWAMessageMedia({ audio: audioBuf, mimetype, ptt: false, ...(seconds != null ? { seconds } : {}) }, upOpts)
+  const stickerMessage = stickerUp.stickerMessage
+  if (!stickerMessage || !audioUp.audioMessage) throw new Error('media upload did not return the expected messages')
+  stickerMessage.isAnimated = isAnimated ?? isAnimatedWebp(stickerBuf)
+  stickerMessage.stickerSentTs = Date.now()
+  stickerMessage.audioMessage = audioUp.audioMessage
+  const full = generateWAMessageFromContent(jid, { stickerMessage }, {
+    userJid: sock.user?.id,
+    messageId: options.messageId || generateMessageIDV2(sock.user?.id)
+  })
+  await sock.relayMessage(jid, full.message, { messageId: full.key.id })
+  return full
+}
 
 const PORT = Number(process.env.PORT || 3000)
 const TOKEN = process.env.CONTROL_TOKEN || ''
@@ -260,7 +290,7 @@ async function handleVideo(u, msg) {
     assertSelf(u, jid)
     if (r.hasAudio) {
       const audio = await fs.readFile(r.oggPath)
-      await u.sock.sendSoundSticker(jid, {
+      await sendSoundSticker(u.sock, jid, {
         sticker, audio, mimetype: 'audio/ogg; codecs=opus',
         seconds: Math.round(r.seconds), isAnimated: true
       })
@@ -914,7 +944,7 @@ const handleRequest = async (req, res) => {
       assertSelf(u, jid)
       if (r2.hasAudio) {
         const audio = await fs.readFile(r2.oggPath)
-        await u.sock.sendSoundSticker(jid, { sticker, audio, mimetype: 'audio/ogg; codecs=opus', seconds: Math.round(r2.seconds), isAnimated: true })
+        await sendSoundSticker(u.sock, jid, { sticker, audio, mimetype: 'audio/ogg; codecs=opus', seconds: Math.round(r2.seconds), isAnimated: true })
       } else {
         await u.sock.sendMessage(jid, { sticker })
       }
