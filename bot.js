@@ -404,6 +404,17 @@ setInterval(() => {
   trimMap(supportHits, 5000)
   trimMap(supportMap, 5000)
 }, 10 * 60 * 1000).unref?.()
+// a ceiling across every address: even many IPs cannot make the bot ask WhatsApp for codes
+// for stranger numbers all day. 30 an hour is far above anything real traffic does here.
+const PAIR_GLOBAL_MAX = Number(process.env.PAIR_GLOBAL_MAX || 30)
+const pairGlobalHits = []
+const pairGlobalAllowed = () => {
+  const now = Date.now()
+  while (pairGlobalHits.length && now - pairGlobalHits[0] > 3600 * 1000) pairGlobalHits.shift()
+  if (pairGlobalHits.length >= PAIR_GLOBAL_MAX) return false
+  pairGlobalHits.push(now)
+  return true
+}
 const MAX_PENDING = Number(process.env.MAX_PENDING || 3)
 const pendingCount = () => [...users.values()].filter(u => !u.registered).length
 
@@ -612,16 +623,23 @@ async function handleSupportUpdate(update) {
   log('support relayed', chatId)
 }
 
+// every response carries these; the site has no external scripts, fonts or images
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+  'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'permissions-policy': 'geolocation=(), microphone=(), camera=(), payment=(), usb=()'
+}
+
 const handleRequest = async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
   const send = (code, body, type = 'application/json') => {
     res.writeHead(code, {
+      ...SECURITY_HEADERS,
       'content-type': type,
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-      'referrer-policy': 'no-referrer',
-      'x-frame-options': 'DENY',
-      'strict-transport-security': 'max-age=31536000; includeSubDomains'
+      'cache-control': 'no-store'
     })
     res.end(typeof body === 'string' ? body : JSON.stringify(body))
   }
@@ -629,6 +647,8 @@ const handleRequest = async (req, res) => {
   // Telegram webhook for the support bot (no auth: Telegram cannot send our token)
   if (url.pathname.startsWith('/tg/')) {
     if (!TG_SUPPORT_SECRET || url.pathname !== '/tg/' + TG_SUPPORT_SECRET) return send(404, { error: 'not found' })
+    // the URL secret alone is not enough: Telegram echoes the secret_token we registered with it
+    if (String(req.headers['x-telegram-bot-api-secret-token'] || '') !== TG_SUPPORT_SECRET) return send(403, { error: 'forbidden' })
     if (req.method !== 'POST') return send(405, { error: 'method not allowed' })
     let raw = ''
     try { raw = await readRawBody(req) } catch { return send(413, { error: 'too large' }) }
@@ -662,12 +682,9 @@ const handleRequest = async (req, res) => {
         if (!buf) throw new Error('missing ' + name)
         const type = WEB_TYPES[path.extname(name).toLowerCase()] || 'application/octet-stream'
         res.writeHead(200, {
+          ...SECURITY_HEADERS,
           'content-type': type,
-          'cache-control': name === 'index.html' ? 'no-store' : 'public, max-age=300',
-          'x-content-type-options': 'nosniff',
-          'referrer-policy': 'no-referrer',
-          'x-frame-options': 'DENY',
-          'strict-transport-security': 'max-age=31536000; includeSubDomains'
+          'cache-control': name === 'index.html' ? 'no-store' : 'public, max-age=300'
         })
         return res.end(req.method === 'HEAD' ? undefined : buf)
       } catch (e) { log('web file missing, falling back to built-in page', name, e && e.message) }
@@ -845,6 +862,10 @@ const handleRequest = async (req, res) => {
     const existing = key0 ? users.get(key0) : null
     if (existing?.registered) {
       log('pair asked for an already-paired number', mask(existing.number))
+      // only the browser that linked it, or the owner, is told it is linked;
+      // anyone else gets a neutral answer so the endpoint cannot be used to probe numbers
+      const proven = authed(req, url) || (existing.secret && cookieOf(req, 'bsk') === stickerKey(existing))
+      if (!proven) return send(409, { error: 'لو الرقم ده مربوط قبل كده، افتح نفس المتصفح اللي ربطت منه، أو كلم الدعم من صفحة كلّمنا.' })
       return send(200, { already: true, connected: existing.connection === 'open', number: authed(req, url) ? existing.number : null })
     }
     if (!existing && registeredCount() >= MAX_USERS) {
@@ -860,6 +881,7 @@ const handleRequest = async (req, res) => {
         return send(429, { error: 'الخدمة مشغولة دلوقتي. جرب بعد شوية.' })
       }
     }
+    if (!pairGlobalAllowed()) return send(429, { error: 'الخدمة مشغولة دلوقتي. جرب بعد شوية.' })
     const gate = pairAllowed(number)
     if (!gate.ok) {
       if (gate.hourly) return send(429, { error: 'طلبت كود كتير للرقم ده. استنى ساعة وجرب تاني.' })
