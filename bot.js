@@ -509,6 +509,35 @@ const convertAcquire = () => {
 }
 const convertRelease = () => { if (convertActive > 0) convertActive-- }
 
+// ---- try it without linking: a visitor's own clip, converted and returned, nothing kept ----
+const TRY_MAX_BYTES = Number(process.env.TRY_MAX_BYTES || 8 * 1024 * 1024)
+const TRY_SECONDS = Number(process.env.TRY_SECONDS || 3)
+const TRY_HOURLY_MAX = Number(process.env.TRY_HOURLY_MAX || 6)
+const TRY_TYPES = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv' }
+// the declared type is not trusted on its own: the first bytes have to be a real video container
+function looksLikeVideo(buf, ext) {
+  if (!buf || buf.length < 1024) return false
+  if (ext === 'webm' || ext === 'mkv') return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3
+  return buf.length > 12 && buf.toString('latin1', 4, 8) === 'ftyp'
+}
+// reads a raw upload up to `limit`; past the limit it stops buffering but keeps draining,
+// so the visitor gets a clean 413 instead of a dropped connection
+function readBodyBuffer(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    let over = false
+    const chunks = []
+    req.on('data', c => {
+      if (over) return
+      size += c.length
+      if (size > limit) { over = true; chunks.length = 0; reject(new Error('too large')); return }
+      chunks.push(c)
+    })
+    req.on('end', () => { if (!over) resolve(Buffer.concat(chunks)) })
+    req.on('error', reject)
+  })
+}
+
 // ---- sticker conversions per number per hour, kept on disk so a restart cannot reset it ----
 const TT_HOURLY_MAX = Number(process.env.TT_HOURLY_MAX || 12)
 const ttHits = new Map()
@@ -785,7 +814,7 @@ const SECURITY_HEADERS = {
   'referrer-policy': 'no-referrer',
   'x-frame-options': 'DENY',
   'strict-transport-security': 'max-age=31536000; includeSubDomains',
-  'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'content-security-policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
   'permissions-policy': 'geolocation=(), microphone=(), camera=(), payment=(), usb=()'
 }
 
@@ -848,6 +877,52 @@ const handleRequest = async (req, res) => {
   }
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
     return send(200, page({}), 'text/html; charset=utf-8')
+  }
+  // ---- try it before linking: a visitor's clip comes back as a sticker, nothing stored ----
+  if (url.pathname === '/api/try' && req.method === 'POST') {
+    if (!ipAllowed('t:' + clientIp(req), TRY_HOURLY_MAX, 60 * 60 * 1000)) return send(429, { error: 'جربت كتير من الشبكة دي. استنى شوية وجرب تاني.' })
+    const shape = String(url.searchParams.get('shape') || '') === 'heart' ? 'heart' : 'square'
+    const ctype = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
+    const ext = TRY_TYPES[ctype]
+    if (!ext) return send(415, { error: 'الملف ده مش فيديو. ارفع فيديو mp4 أو mov أو webm.' })
+    let buf = null
+    try { buf = await readBodyBuffer(req, TRY_MAX_BYTES) } catch { return send(413, { error: 'الفيديو كبير. ارفع حاجة أصغر من ٨ ميجا.' }) }
+    if (!buf || !buf.length) return send(400, { error: 'الملف فاضي.' })
+    if (!looksLikeVideo(buf, ext)) return send(415, { error: 'الملف ده مش فيديو صالح.' })
+    if (!convertAcquire()) return send(503, { error: 'الموقع مشغول دلوقتي، جرب تاني بعد شوية' })
+    const id = 'try' + Date.now().toString(36) + crypto.randomBytes(4).toString('hex')
+    const dir = path.join(WORK_DIR, id)
+    try {
+      await fs.mkdir(dir, { recursive: true })
+      const inputPath = path.join(dir, 'in.' + ext)
+      await fs.writeFile(inputPath, buf)
+      buf = null
+      const info = await probe(inputPath)
+      if (!info.hasVideo) return send(415, { error: 'الملف ده مفيهوش فيديو.' })
+      const r = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: TRY_SECONDS, maxBytes: 430 * 1024, shape })
+      const sticker = await fs.readFile(r.webpPath)
+      const audio = r.hasAudio ? await fs.readFile(r.oggPath) : null
+      log('try conversion', JSON.stringify({ shape: r.shape, kb: Math.round(r.bytes / 1024), seconds: r.seconds, audio: !!audio }))
+      pushEvent('ok', 'تجربة من غير ربط: ملصق ' + (r.shape === 'heart' ? 'قلب' : 'مربع') + ' ' + Math.round(r.bytes / 1024) + ' كيلو' + (audio ? '، بصوت' : ''))
+      return send(200, {
+        ok: true,
+        shape: r.shape,
+        seconds: Math.round(r.seconds * 10) / 10,
+        kb: Math.round(r.bytes / 1024),
+        sticker: sticker.toString('base64'),
+        audio: audio ? audio.toString('base64') : null
+      })
+    } catch (e) {
+      const msg = String((e && e.message) || e)
+      log('try conversion failed', msg.slice(0, 200))
+      if (/even at lowest quality/.test(msg)) return send(400, { error: 'الفيديو ده تفاصيله كتير، مش بيتحول لملصق بحجم مسموح. جرب فيديو أبسط.' })
+      if (/no video stream/.test(msg)) return send(415, { error: 'الملف ده مفيهوش فيديو.' })
+      return send(500, { error: 'حصلت مشكلة وأنا بحوّل الفيديو. جرب تاني.' })
+    } finally {
+      // every path, including a throw: the visitor's video and the sticker leave no trace
+      try { await fs.rm(dir, { recursive: true, force: true }) } catch {}
+      convertRelease()
+    }
   }
   // ---- tiktok link -> sound sticker -> straight into the number's own self chat ----
   const TT_CDN = /(^|\.)(tiktokcdn\.com|tiktokcdn-us\.com|tiktok\.com|tiktokv\.com|tikwm\.com)$/i
