@@ -803,6 +803,10 @@ const handleRequest = async (req, res) => {
     // exact match only: no probing other people's numbers through a suffix
     const key = users.has(number) ? number : null
     const u = key ? users.get(key) : null
+    // a stranger must not learn from this endpoint whether a number is linked: unless the
+    // browser holds that number's bsk cookie (or the owner token), the answer is always "not paired"
+    const proven = authed(req, url) || !!(u && u.secret && cookieOf(req, 'bsk') === stickerKey(u))
+    if (!proven) return send(200, { paired: false, connected: false, number: null })
     return send(200, { paired: !!(u && u.registered), connected: !!(u && u.connection === 'open' && u.sock), number: authed(req, url) ? (key || null) : null })
   }
   if (url.pathname === '/api/sticker' && req.method === 'POST') {
@@ -822,12 +826,12 @@ const handleRequest = async (req, res) => {
     const u = key ? users.get(key) : null
     setLang(u, stickerLang)
     if (!canDry) {
+      // knowing the number is not owning it: the browser that linked it holds bsk, or the owner token is present.
+      // this check comes first so "not linked" and "not this browser" give a stranger the same answer.
+      const proven = authed(req, url) || !!(u && u.secret && cookieOf(req, 'bsk') === stickerKey(u))
+      if (!proven) return send(409, { error: 'الصندوق ده مش مفعّل من المتصفح ده. افتح لينك السجل بتاعك مرة واحدة من المتصفح ده، أو اربط رقمك من فوق.' })
       if (!u || !u.registered) return send(409, { error: 'الرقم ده مش مربوط لسه. اربط رقمك من خطوات الربط فوق، وبعدها ارجع هنا.' })
       if (u.connection !== 'open' || !u.sock) return send(409, { error: 'الرقم مربوط بس مش متصل دلوقتي. افتح واتساب من الموبايل واستنى ثانية وجرب تاني.' })
-    // knowing the number is not owning it: the browser that linked it holds bsk, or the owner token is present
-    if (!authed(req, url) && (!u.secret || cookieOf(req, 'bsk') !== stickerKey(u))) {
-      return send(409, { error: 'الصندوق ده مش مفعّل من المتصفح ده. افتح لينك السجل بتاعك مرة واحدة من المتصفح ده، أو اربط رقمك تاني.' })
-    }
       if (!ttAllowed(number)) return send(429, { error: 'طلبات كتير من الرقم ده. استنى شوية وجرب تاني.' })
     }
     if (!convertAcquire()) return send(503, { error: 'الموقع مشغول دلوقتي، جرب تاني بعد شوية' })
@@ -992,11 +996,11 @@ const handleRequest = async (req, res) => {
     try { number = String(JSON.parse(raw || '{}').number || '').replace(/\D/g, '') } catch {}
     const key = users.has(number) ? number : null
     const u = key ? users.get(key) : null
+    // only the browser that linked this number can unlink it, and everyone else gets one answer
+    // that does not say whether the number exists or is linked
+    const proven = authed(req, url) || !!(u && u.secret && cookieOf(req, 'bsk') === stickerKey(u))
+    if (!proven) return send(403, { error: 'الفصل لازم يتم من نفس المتصفح اللي ربط الرقم.' })
     if (!u || !u.registered) return send(404, { error: 'الرقم ده مش مربوط أصلًا.' })
-    // only the browser that linked this number can unlink it
-    if (!authed(req, url) && (!u.secret || cookieOf(req, 'bsk') !== stickerKey(u))) {
-      return send(403, { error: 'الفصل لازم يتم من نفس المتصفح اللي ربط الرقم.' })
-    }
     try { await u.sock?.logout() } catch {}
     try { u.sock?.end(undefined) } catch {}
     await fs.rm(u.dir, { recursive: true, force: true }).catch(() => {})
