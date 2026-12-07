@@ -22,29 +22,6 @@ export async function probe(file) {
     p.on('close', code => code === 0 ? res(JSON.parse(out || '{}')) : rej(new Error('ffprobe failed')))
   })
   const v = (j.streams || []).find(s => s.codec_type === 'video')
-import fs from 'node:fs/promises'
-import path from 'node:path'
-
-const FFMPEG = () => process.env.FFMPEG_PATH || 'ffmpeg'
-const FFPROBE = () => process.env.FFPROBE_PATH || 'ffprobe'
-
-const run = (bin, args) => new Promise((resolve, reject) => {
-  const p = spawn(bin, ['-y', '-nostdin', '-hide_banner', '-loglevel', 'error', ...args])
-  let err = ''
-  p.stderr.on('data', d => { err += d.toString().slice(0, 4000) })
-  p.on('error', reject)
-  p.on('close', code => code === 0 ? resolve() : reject(new Error(bin + ' ' + code + ': ' + err.trim().slice(0, 400))))
-})
-
-export async function probe(file) {
-  const p = spawn(FFPROBE(), ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file])
-  let out = ''
-  p.stdout.on('data', d => { out += d })
-  const j = await new Promise((res, rej) => {
-    p.on('error', rej)
-    p.on('close', code => code === 0 ? res(JSON.parse(out || '{}')) : rej(new Error('ffprobe failed')))
-  })
-  const v = (j.streams || []).find(s => s.codec_type === 'video')
   const a = (j.streams || []).find(s => s.codec_type === 'audio')
   return {
     duration: Number(j.format?.duration || v?.duration || 0),
