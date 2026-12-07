@@ -83,6 +83,21 @@ function setLang(u, l) {
   LANGS[u.number] = l
   fs.writeFile(LANG_FILE, JSON.stringify(LANGS)).catch(() => {})
 }
+// the sticker shape each number picked on the site (square by default), so a video sent in
+// the WhatsApp self chat comes back in the same shape the page was set to
+const SHAPE_FILE = process.env.SHAPE_FILE || path.join(path.dirname(SESSIONS_DIR), 'shape.json')
+let SHAPES = {}
+async function loadShapes() { try { SHAPES = JSON.parse(await fs.readFile(SHAPE_FILE, 'utf8')) || {} } catch {} }
+function userShape(u) {
+  const v = (u && u.shape) || (u && SHAPES[u.number])
+  return v === 'heart' ? 'heart' : 'square'
+}
+function setShape(u, shape) {
+  if (!u || (shape !== 'heart' && shape !== 'square')) return
+  u.shape = shape
+  SHAPES[u.number] = shape
+  fs.writeFile(SHAPE_FILE, JSON.stringify(SHAPES)).catch(() => {})
+}
 function L(u, ar, en) { return userLang(u) === 'en' ? en : ar }
 
 // Telegram support relay: visitors of the contact page write to a support bot,
@@ -285,7 +300,7 @@ async function handleVideo(u, msg) {
     await fs.mkdir(dir, { recursive: true })
     const inputPath = path.join(dir, 'in.mp4')
     await fs.writeFile(inputPath, buf)
-    const r = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS })
+    const r = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS, shape: userShape(u) })
     const sticker = await fs.readFile(r.webpPath)
     assertSelf(u, jid)
     if (r.hasAudio) {
@@ -297,7 +312,7 @@ async function handleVideo(u, msg) {
     } else {
       await u.sock.sendMessage(jid, { sticker })
     }
-    log('sent sticker', JSON.stringify({ number: u.number.slice(-3), id, seconds: r.seconds, bytes: r.bytes, fps: r.fps, q: r.q, audio: r.audioBytes }))
+    log('sent sticker', JSON.stringify({ number: u.number.slice(-3), id, shape: r.shape, seconds: r.seconds, bytes: r.bytes, fps: r.fps, q: r.q, audio: r.audioBytes }))
     pushEvent('ok', 'ملصق جاهز لـ ' + mask(u.number) + ': ' + Math.round(r.bytes / 1024) + ' كيلو، ' + Math.round(r.seconds) + ' ثانية' + (r.hasAudio ? '، بصوت' : '، من غير صوت'))
   } catch (e) {
     u.lastError = String(e?.message || e).slice(0, 300)
@@ -846,7 +861,8 @@ const handleRequest = async (req, res) => {
     let number = ''
     let dry = false
     let stickerLang = ''
-    try { const b = JSON.parse(raw || '{}'); link = String(b.url || '').trim(); number = String(b.number || '').replace(/\D/g, ''); dry = !!b.dry; stickerLang = String(b.lang || '') } catch {}
+    let shapeReq = ''
+    try { const b = JSON.parse(raw || '{}'); link = String(b.url || '').trim(); number = String(b.number || '').replace(/\D/g, ''); dry = !!b.dry; stickerLang = String(b.lang || ''); shapeReq = String(b.shape || '') } catch {}
     const canDry = !!(dry && tokenOk(req.headers['x-control-token'] || ''))
     if (!/^https?:\/\/([a-z0-9-]+\.)*(tiktok\.com|tiktokv\.com)\//i.test(link)) return send(400, { error: 'حط لينك تيك توك صحيح.' })
     if (!canDry && (number.length < 8 || number.length > 15)) return send(400, { error: 'اكتب رقمك في خانة الربط فوق الأول.' })
@@ -855,6 +871,8 @@ const handleRequest = async (req, res) => {
     const key = users.has(number) ? number : null
     const u = key ? users.get(key) : null
     setLang(u, stickerLang)
+    if (shapeReq === 'heart' || shapeReq === 'square') setShape(u, shapeReq)
+    const shape = shapeReq === 'heart' ? 'heart' : (u ? userShape(u) : 'square')
     if (!canDry) {
       // knowing the number is not owning it: the browser that linked it holds bsk, or the owner token is present.
       // this check comes first so "not linked" and "not this browser" give a stranger the same answer.
@@ -926,11 +944,11 @@ const handleRequest = async (req, res) => {
       }
       let r2 = null
       try {
-        r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS, audioPath, maxBytes: 430 * 1024 })
+        r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS, audioPath, maxBytes: 430 * 1024, shape })
       } catch (e1) {
         if (!/even at lowest quality/.test(String(e1 && e1.message))) throw e1
         for (const s of [5, 3]) {
-          try { r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: s, audioPath, maxBytes: 430 * 1024 }); break } catch (e2) {
+          try { r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: s, audioPath, maxBytes: 430 * 1024, shape }); break } catch (e2) {
             if (!/even at lowest quality/.test(String(e2 && e2.message))) throw e2
           }
         }
@@ -939,7 +957,7 @@ const handleRequest = async (req, res) => {
       const usedSeconds = Math.round(r2.seconds)
       const trimmed = willTrim || usedSeconds < Math.round(Number(d.duration || 0))
       const sticker = await fs.readFile(r2.webpPath)
-      if (canDry) return send(200, { ok: true, dry: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, audioBytes: r2.audioBytes, inputAudio: !!inInfo.hasAudio, musicTrack: !!audioPath, trimmed })
+      if (canDry) return send(200, { ok: true, dry: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, audioBytes: r2.audioBytes, inputAudio: !!inInfo.hasAudio, musicTrack: !!audioPath, trimmed, shape: r2.shape })
       const jid = jidNormalizedUser(u.sock.user.id)
       assertSelf(u, jid)
       if (r2.hasAudio) {
@@ -949,9 +967,9 @@ const handleRequest = async (req, res) => {
         await u.sock.sendMessage(jid, { sticker })
       }
       await bumpStickers()
-      log('sent sticker from page', JSON.stringify({ number: u.number.slice(-3), seconds: r2.seconds, bytes: r2.bytes, audio: r2.hasAudio, audioBytes: r2.audioBytes, inputAudio: !!inInfo.hasAudio, music: !!audioPath }))
+      log('sent sticker from page', JSON.stringify({ number: u.number.slice(-3), shape: r2.shape, seconds: r2.seconds, bytes: r2.bytes, audio: r2.hasAudio, audioBytes: r2.audioBytes, inputAudio: !!inInfo.hasAudio, music: !!audioPath }))
       pushEvent('ok', 'ملصق من لينك لـ ' + mask(u.number) + ': ' + Math.round(r2.bytes / 1024) + ' كيلو' + (r2.hasAudio ? '، بصوت' : '، من غير صوت'))
-      return send(200, { ok: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, audioBytes: r2.audioBytes, trimmed })
+      return send(200, { ok: true, seconds: usedSeconds, kb: Math.round(r2.bytes / 1024), audio: !!r2.hasAudio, audioBytes: r2.audioBytes, trimmed, shape: r2.shape })
     } catch (e) {
       log('tiktok sticker failed', e && e.message)
       return send(500, canDry ? { error: 'حصلت مشكلة وأنا بجهز الملصق. جرب تاني.', detail: String(e && e.message).slice(0, 160) } : { error: 'حصلت مشكلة وأنا بجهز الملصق. جرب تاني.' })
@@ -1120,6 +1138,7 @@ const boot = async () => {
   await ensureDirs()
   await loadStats()
   await loadLangs()
+  await loadShapes()
   await migrateLegacy()
   const entries = await fs.readdir(SESSIONS_DIR, { withFileTypes: true }).catch(() => [])
   for (const e of entries) {

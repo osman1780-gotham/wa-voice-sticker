@@ -50,6 +50,25 @@ $('go').addEventListener('click', async function () {
 })
 
 var ttBusy = false
+var ttShape = 'square'
+try { var savedShape = localStorage.getItem('bs_shape'); if (savedShape === 'heart' || savedShape === 'square') ttShape = savedShape } catch (e) {}
+
+function paintShape() {
+  var sq = $('shapesq'), ht = $('shapeht')
+  if (!sq || !ht) return
+  sq.className = 'shapebtn' + (ttShape === 'square' ? ' on' : '')
+  ht.className = 'shapebtn' + (ttShape === 'heart' ? ' on' : '')
+  sq.setAttribute('aria-checked', ttShape === 'square' ? 'true' : 'false')
+  ht.setAttribute('aria-checked', ttShape === 'heart' ? 'true' : 'false')
+}
+function pickShape(s) {
+  ttShape = s === 'heart' ? 'heart' : 'square'
+  try { localStorage.setItem('bs_shape', ttShape) } catch (e) {}
+  paintShape()
+}
+if ($('shapesq')) $('shapesq').addEventListener('click', function () { pickShape('square') })
+if ($('shapeht')) $('shapeht').addEventListener('click', function () { pickShape('heart') })
+paintShape()
 function ttSay(msg) { $('tterr').textContent = msg; show('tterr', true); show('ttok', false) }
 
 $('ttgo').addEventListener('click', async function () {
@@ -64,7 +83,7 @@ $('ttgo').addEventListener('click', async function () {
     var s = await fetch('/api/session?number=' + encodeURIComponent(number)).then(function (r) { return r.json() })
     if (!s.paired) { ttSay('الرقم ده مش مربوط لسه. اكتبه بالكود الدولي زي 201559077557 من غير ٠ في الأول، أو اربط رقمك من فوق.'); $('num').focus(); return }
     if (!s.connected) { ttSay('الرقم مربوط بس مش متصل دلوقتي. افتح واتساب من الموبايل واستنى ثانية وجرب تاني.'); return }
-    var r = await fetch('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: link, number: number, lang: (window.BS && BS.lang()) || 'ar' }) })
+    var r = await fetch('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: link, number: number, shape: ttShape, lang: (window.BS && BS.lang()) || 'ar' }) })
     var j = await r.json()
     if (j.ok) {
       var msg = 'تم ✅ الملصق في شات «رسالة لنفسك»'
