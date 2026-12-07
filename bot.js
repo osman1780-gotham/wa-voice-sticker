@@ -571,13 +571,16 @@ async function handleSupportUpdate(update) {
   if (chatId === String(TG_SUPPORT_OWNER)) {
     const quoted = msg.reply_to_message
     if (!quoted) return
-    let target = supportMap.get(quoted.message_id)
+    const target = supportMap.get(quoted.message_id)
     if (!target) {
-      const m = /chat id:\s*(\d{5,20})/.exec(quoted.text || quoted.caption || '')
-      if (m) target = m[1]
-    }
-    if (!target) {
+      // never read a chat id out of the quoted text: that text is the visitor's own words,
+      // so anyone could plant a chat id and steer the owner's reply to another chat
       log('support reply has no visitor to go to', quoted.message_id)
+      await tgSupport('sendMessage', {
+        chat_id: TG_SUPPORT_OWNER,
+        text: 'مش قادر أوصل الرد للزائر من الرسالة دي. رد على رسالة أحدث من الزائر عشان توصله.',
+        reply_to_message_id: msg.message_id
+      })
       return
     }
     const replyText = msg.text || msg.caption || ''
@@ -629,7 +632,7 @@ const SECURITY_HEADERS = {
   'referrer-policy': 'no-referrer',
   'x-frame-options': 'DENY',
   'strict-transport-security': 'max-age=31536000; includeSubDomains',
-  'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
   'permissions-policy': 'geolocation=(), microphone=(), camera=(), payment=(), usb=()'
 }
 
