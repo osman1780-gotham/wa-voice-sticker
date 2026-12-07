@@ -7,6 +7,9 @@
 
   var EN = {
     'ستيكر بصوت': 'Voice Sticker',
+    'الشكل': 'Shape',
+    'مربع': 'Square',
+    'قلب': 'Heart',
     'جاري التحقق…': 'Checking…',
     'ابعت فيديو لنفسك،': 'Send a video to yourself,',
     'يرجعلك ملصق': 'and you get a sticker',
