@@ -59,7 +59,10 @@ const SESSIONS_DIR = process.env.SESSIONS_DIR || '/data/sessions'
 const LEGACY_DIR = process.env.SESSION_DIR || path.join(os.tmpdir(), 'wa-session')
 const WORK_DIR = path.join(os.tmpdir(), 'wa-work')
 const BOT_NUMBER = (process.env.BOT_NUMBER || '').replace(/\D/g, '')
-const MAX_SECONDS = Number(process.env.MAX_SECONDS || 8)
+const MAX_SECONDS = Number(process.env.MAX_SECONDS || 15)
+// the visitor picks one of these two lengths; 8 stays the default so nothing changes for anyone who ignores it
+const LENGTHS = [8, 15]
+const pickLen = (v) => (LENGTHS.includes(Number(v)) ? Number(v) : 8)
 const MAX_VIDEO_BYTES = Number(process.env.MAX_VIDEO_BYTES || 48 * 1024 * 1024)
 const MAX_AGE_S = Number(process.env.MAX_AGE_S || 1800)
 const MAX_USERS = Number(process.env.MAX_USERS || 20)
@@ -97,6 +100,20 @@ function setShape(u, shape) {
   u.shape = shape
   SHAPES[u.number] = shape
   fs.writeFile(SHAPE_FILE, JSON.stringify(SHAPES)).catch(() => {})
+}
+// the sticker length each number picked on the site (8s by default)
+const LEN_FILE = process.env.LEN_FILE || path.join(path.dirname(SESSIONS_DIR), 'length.json')
+let LENGTHS_BY_NUMBER = {}
+async function loadLens() { try { LENGTHS_BY_NUMBER = JSON.parse(await fs.readFile(LEN_FILE, 'utf8')) || {} } catch {} }
+function userLen(u) {
+  const v = (u && u.stickerSeconds) || (u && LENGTHS_BY_NUMBER[u.number])
+  return pickLen(v)
+}
+function setLen(u, seconds) {
+  if (!u || !LENGTHS.includes(Number(seconds))) return
+  u.stickerSeconds = Number(seconds)
+  LENGTHS_BY_NUMBER[u.number] = Number(seconds)
+  fs.writeFile(LEN_FILE, JSON.stringify(LENGTHS_BY_NUMBER)).catch(() => {})
 }
 function L(u, ar, en) { return userLang(u) === 'en' ? en : ar }
 
@@ -300,7 +317,7 @@ async function handleVideo(u, msg) {
     await fs.mkdir(dir, { recursive: true })
     const inputPath = path.join(dir, 'in.mp4')
     await fs.writeFile(inputPath, buf)
-    const r = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS, shape: userShape(u) })
+    const r = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: userLen(u), shape: userShape(u) })
     const sticker = await fs.readFile(r.webpPath)
     assertSelf(u, jid)
     if (r.hasAudio) {
@@ -491,35 +508,6 @@ const convertAcquire = () => {
   return true
 }
 const convertRelease = () => { if (convertActive > 0) convertActive-- }
-
-// ---- try it without linking: a visitor's own clip, converted and returned, nothing kept ----
-const TRY_MAX_BYTES = Number(process.env.TRY_MAX_BYTES || 8 * 1024 * 1024)
-const TRY_SECONDS = Number(process.env.TRY_SECONDS || 3)
-const TRY_HOURLY_MAX = Number(process.env.TRY_HOURLY_MAX || 6)
-const TRY_TYPES = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv' }
-// the declared type is not trusted on its own: the first bytes have to be a real video container
-function looksLikeVideo(buf, ext) {
-  if (!buf || buf.length < 1024) return false
-  if (ext === 'webm' || ext === 'mkv') return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3
-  return buf.length > 12 && buf.toString('latin1', 4, 8) === 'ftyp'
-}
-// reads a raw upload up to `limit`; past the limit it stops buffering but keeps draining,
-// so the visitor gets a clean 413 instead of a dropped connection
-function readBodyBuffer(req, limit) {
-  return new Promise((resolve, reject) => {
-    let size = 0
-    let over = false
-    const chunks = []
-    req.on('data', c => {
-      if (over) return
-      size += c.length
-      if (size > limit) { over = true; chunks.length = 0; reject(new Error('too large')); return }
-      chunks.push(c)
-    })
-    req.on('end', () => { if (!over) resolve(Buffer.concat(chunks)) })
-    req.on('error', reject)
-  })
-}
 
 // ---- sticker conversions per number per hour, kept on disk so a restart cannot reset it ----
 const TT_HOURLY_MAX = Number(process.env.TT_HOURLY_MAX || 12)
@@ -797,7 +785,7 @@ const SECURITY_HEADERS = {
   'referrer-policy': 'no-referrer',
   'x-frame-options': 'DENY',
   'strict-transport-security': 'max-age=31536000; includeSubDomains',
-  'content-security-policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
   'permissions-policy': 'geolocation=(), microphone=(), camera=(), payment=(), usb=()'
 }
 
@@ -861,52 +849,6 @@ const handleRequest = async (req, res) => {
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
     return send(200, page({}), 'text/html; charset=utf-8')
   }
-  // ---- try it before linking: a visitor's clip comes back as a sticker, nothing stored ----
-  if (url.pathname === '/api/try' && req.method === 'POST') {
-    if (!ipAllowed('t:' + clientIp(req), TRY_HOURLY_MAX, 60 * 60 * 1000)) return send(429, { error: 'جربت كتير من الشبكة دي. استنى شوية وجرب تاني.' })
-    const shape = String(url.searchParams.get('shape') || '') === 'heart' ? 'heart' : 'square'
-    const ctype = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
-    const ext = TRY_TYPES[ctype]
-    if (!ext) return send(415, { error: 'الملف ده مش فيديو. ارفع فيديو mp4 أو mov أو webm.' })
-    let buf = null
-    try { buf = await readBodyBuffer(req, TRY_MAX_BYTES) } catch { return send(413, { error: 'الفيديو كبير. ارفع حاجة أصغر من ٨ ميجا.' }) }
-    if (!buf || !buf.length) return send(400, { error: 'الملف فاضي.' })
-    if (!looksLikeVideo(buf, ext)) return send(415, { error: 'الملف ده مش فيديو صالح.' })
-    if (!convertAcquire()) return send(503, { error: 'الموقع مشغول دلوقتي، جرب تاني بعد شوية' })
-    const id = 'try' + Date.now().toString(36) + crypto.randomBytes(4).toString('hex')
-    const dir = path.join(WORK_DIR, id)
-    try {
-      await fs.mkdir(dir, { recursive: true })
-      const inputPath = path.join(dir, 'in.' + ext)
-      await fs.writeFile(inputPath, buf)
-      buf = null
-      const info = await probe(inputPath)
-      if (!info.hasVideo) return send(415, { error: 'الملف ده مفيهوش فيديو.' })
-      const r = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: TRY_SECONDS, maxBytes: 430 * 1024, shape })
-      const sticker = await fs.readFile(r.webpPath)
-      const audio = r.hasAudio ? await fs.readFile(r.oggPath) : null
-      log('try conversion', JSON.stringify({ shape: r.shape, kb: Math.round(r.bytes / 1024), seconds: r.seconds, audio: !!audio }))
-      pushEvent('ok', 'تجربة من غير ربط: ملصق ' + (r.shape === 'heart' ? 'قلب' : 'مربع') + ' ' + Math.round(r.bytes / 1024) + ' كيلو' + (audio ? '، بصوت' : ''))
-      return send(200, {
-        ok: true,
-        shape: r.shape,
-        seconds: Math.round(r.seconds * 10) / 10,
-        kb: Math.round(r.bytes / 1024),
-        sticker: sticker.toString('base64'),
-        audio: audio ? audio.toString('base64') : null
-      })
-    } catch (e) {
-      const msg = String((e && e.message) || e)
-      log('try conversion failed', msg.slice(0, 200))
-      if (/even at lowest quality/.test(msg)) return send(400, { error: 'الفيديو ده تفاصيله كتير، مش بيتحول لملصق بحجم مسموح. جرب فيديو أبسط.' })
-      if (/no video stream/.test(msg)) return send(415, { error: 'الملف ده مفيهوش فيديو.' })
-      return send(500, { error: 'حصلت مشكلة وأنا بحوّل الفيديو. جرب تاني.' })
-    } finally {
-      // every path, including a throw: the visitor's video and the sticker leave no trace
-      try { await fs.rm(dir, { recursive: true, force: true }) } catch {}
-      convertRelease()
-    }
-  }
   // ---- tiktok link -> sound sticker -> straight into the number's own self chat ----
   const TT_CDN = /(^|\.)(tiktokcdn\.com|tiktokcdn-us\.com|tiktok\.com|tiktokv\.com|tikwm\.com)$/i
   // Accepts the number in any reasonable shape: exact key, or a local form that
@@ -937,7 +879,8 @@ const handleRequest = async (req, res) => {
     let dry = false
     let stickerLang = ''
     let shapeReq = ''
-    try { const b = JSON.parse(raw || '{}'); link = String(b.url || '').trim(); number = String(b.number || '').replace(/\D/g, ''); dry = !!b.dry; stickerLang = String(b.lang || ''); shapeReq = String(b.shape || '') } catch {}
+    let secondsReq = 0
+    try { const b = JSON.parse(raw || '{}'); link = String(b.url || '').trim(); number = String(b.number || '').replace(/\D/g, ''); dry = !!b.dry; stickerLang = String(b.lang || ''); shapeReq = String(b.shape || ''); secondsReq = Number(b.seconds || 0) } catch {}
     const canDry = !!(dry && tokenOk(req.headers['x-control-token'] || ''))
     if (!/^https?:\/\/([a-z0-9-]+\.)*(tiktok\.com|tiktokv\.com)\//i.test(link)) return send(400, { error: 'حط لينك تيك توك صحيح.' })
     if (!canDry && (number.length < 8 || number.length > 15)) return send(400, { error: 'اكتب رقمك في خانة الربط فوق الأول.' })
@@ -948,6 +891,8 @@ const handleRequest = async (req, res) => {
     setLang(u, stickerLang)
     if (shapeReq === 'heart' || shapeReq === 'square') setShape(u, shapeReq)
     const shape = shapeReq === 'heart' ? 'heart' : (u ? userShape(u) : 'square')
+    if (LENGTHS.includes(secondsReq)) setLen(u, secondsReq)
+    const clipSeconds = u ? userLen(u) : pickLen(secondsReq)
     if (!canDry) {
       // knowing the number is not owning it: the browser that linked it holds bsk, or the owner token is present.
       // this check comes first so "not linked" and "not this browser" give a stranger the same answer.
@@ -971,7 +916,7 @@ const handleRequest = async (req, res) => {
       return send(504, { error: 'مش قادر أوصل لتيك توك دلوقتي. جرب تاني بعد شوية.' })
     }
     if (!d) return send(502, { error: 'تيك توك رفض الطلب ده دلوقتي. جرب لينك تاني أو بعد شوية.' })
-    const willTrim = Number(d.duration || 0) > MAX_SECONDS + 0.5
+    const willTrim = Number(d.duration || 0) > (u ? userLen(u) : pickLen(secondsReq)) + 0.5
     if (Number(d.size || 0) > MAX_VIDEO_BYTES) return send(400, { error: 'الفيديو أكبر من ٤٨ ميجا. جرب فيديو أصغر.' })
     let playUrl = null
     try { playUrl = new URL(d.hdplay || d.play || d.wmplay || '') } catch {}
@@ -1019,7 +964,7 @@ const handleRequest = async (req, res) => {
       }
       let r2 = null
       try {
-        r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: MAX_SECONDS, audioPath, maxBytes: 430 * 1024, shape })
+        r2 = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: clipSeconds, audioPath, maxBytes: 430 * 1024, shape })
       } catch (e1) {
         if (!/even at lowest quality/.test(String(e1 && e1.message))) throw e1
         for (const s of [5, 3]) {
@@ -1214,6 +1159,7 @@ const boot = async () => {
   await loadStats()
   await loadLangs()
   await loadShapes()
+  await loadLens()
   await migrateLegacy()
   const entries = await fs.readdir(SESSIONS_DIR, { withFileTypes: true }).catch(() => [])
   for (const e of entries) {
