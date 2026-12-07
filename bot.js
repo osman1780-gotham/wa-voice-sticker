@@ -120,6 +120,15 @@ async function getVersion() {
 async function ensureDirs() {
   await fs.mkdir(SESSIONS_DIR, { recursive: true })
   await fs.mkdir(WORK_DIR, { recursive: true })
+  // a killed request or a restart must not leave temp folders behind
+  try {
+    for (const e of await fs.readdir(WORK_DIR)) {
+      const d = path.join(WORK_DIR, e)
+      const st = await fs.stat(d).catch(() => null)
+      if (st && Date.now() - st.mtimeMs > 60 * 60 * 1000) await fs.rm(d, { recursive: true, force: true }).catch(() => {})
+    }
+  } catch (e) { log('work dir sweep failed', String(e?.message || e).slice(0, 120)) }
+  await loadTtHits()
 }
 
 let stickersTotal = 0
@@ -173,6 +182,7 @@ function userFor(number) {
       wantPair: false,
       code: null,
       codeAt: null,
+      pairing: false,
       lastPairAt: 0,
       pairTimes: [],
       registered: false,
@@ -404,19 +414,100 @@ setInterval(() => {
   trimMap(supportHits, 5000)
   trimMap(supportMap, 5000)
 }, 10 * 60 * 1000).unref?.()
-// a ceiling across every address: even many IPs cannot make the bot ask WhatsApp for codes
-// for stranger numbers all day. 30 an hour is far above anything real traffic does here.
-const PAIR_GLOBAL_MAX = Number(process.env.PAIR_GLOBAL_MAX || 30)
-const pairGlobalHits = []
-const pairGlobalAllowed = () => {
+// a request killed mid-conversion never reaches its finally, so sweep its folder later
+setInterval(async () => {
+  try {
+    for (const e of await fs.readdir(WORK_DIR)) {
+      const d = path.join(WORK_DIR, e)
+      const st = await fs.stat(d).catch(() => null)
+      if (st && Date.now() - st.mtimeMs > 20 * 60 * 1000) await fs.rm(d, { recursive: true, force: true }).catch(() => {})
+    }
+  } catch {}
+}, 10 * 60 * 1000).unref?.()
+// a ceiling on distinct numbers per hour: many addresses cannot drain it by repeating one number
+const PAIR_GLOBAL_MAX = Number(process.env.PAIR_GLOBAL_MAX || 100)
+const pairGlobalNumbers = new Map()
+const pairGlobalAllowed = (number) => {
   const now = Date.now()
-  while (pairGlobalHits.length && now - pairGlobalHits[0] > 3600 * 1000) pairGlobalHits.shift()
-  if (pairGlobalHits.length >= PAIR_GLOBAL_MAX) return false
-  pairGlobalHits.push(now)
+  for (const [n, t] of pairGlobalNumbers) if (now - t > 3600 * 1000) pairGlobalNumbers.delete(n)
+  if (!pairGlobalNumbers.has(number) && pairGlobalNumbers.size >= PAIR_GLOBAL_MAX) return false
+  pairGlobalNumbers.set(number, now)
   return true
 }
 const MAX_PENDING = Number(process.env.MAX_PENDING || 3)
 const pendingCount = () => [...users.values()].filter(u => !u.registered).length
+
+// ---- conversion concurrency: at most N videos in flight for the whole service ----
+const CONVERT_MAX = Number(process.env.CONVERT_MAX || 2)
+let convertActive = 0
+const convertAcquire = () => {
+  if (convertActive >= CONVERT_MAX) return false
+  convertActive++
+  return true
+}
+const convertRelease = () => { if (convertActive > 0) convertActive-- }
+
+// ---- sticker conversions per number per hour, kept on disk so a restart cannot reset it ----
+const TT_HOURLY_MAX = Number(process.env.TT_HOURLY_MAX || 12)
+const ttHits = new Map()
+const TT_STATE_FILE = path.join(path.dirname(SESSIONS_DIR), 'tt-hits.json')
+const ttPrune = (now) => {
+  for (const [n, arr] of ttHits) {
+    const keep = arr.filter(t => now - t < 3600 * 1000)
+    if (keep.length) ttHits.set(n, keep); else ttHits.delete(n)
+  }
+}
+let ttSaveTimer = null
+const ttSave = () => {
+  if (ttSaveTimer) return
+  ttSaveTimer = setTimeout(async () => {
+    ttSaveTimer = null
+    try { await fs.writeFile(TT_STATE_FILE, JSON.stringify([...ttHits])) } catch (e) { log('tt hits save failed', String(e?.message || e).slice(0, 120)) }
+  }, 200)
+  ttSaveTimer.unref?.()
+}
+const ttAllowed = (number) => {
+  const now = Date.now()
+  ttPrune(now)
+  const arr = ttHits.get(number) || []
+  if (arr.length >= TT_HOURLY_MAX) return false
+  arr.push(now)
+  ttHits.set(number, arr)
+  ttSave()
+  return true
+}
+const loadTtHits = async () => {
+  try {
+    const raw = await fs.readFile(TT_STATE_FILE, 'utf8')
+    const parsed = JSON.parse(raw)
+    const now = Date.now()
+    for (const [n, times] of parsed) {
+      const keep = (Array.isArray(times) ? times : []).filter(t => typeof t === 'number' && now - t < 3600 * 1000)
+      if (keep.length) ttHits.set(String(n), keep)
+    }
+    if (ttHits.size) log('restored sticker counters', ttHits.size)
+  } catch (e) { if (e && e.code !== 'ENOENT') log('tt hits load failed', String(e?.message || e).slice(0, 120)) }
+}
+
+// ---- pairing slots: one synchronous claim, so parallel requests cannot all pass ----
+const PAIR_CODE_TTL_MS = Number(process.env.PAIR_CODE_TTL_MS || 60 * 1000)
+const livePairCode = (u) => !!(u && u.code && u.codeAt && Date.now() - Date.parse(u.codeAt) < PAIR_CODE_TTL_MS)
+function claimPendingSlot(number) {
+  // count, make room and claim all happen without an await, so two requests cannot both see a free slot
+  const already = users.get(number)
+  if (already) return { ok: true, u: already }
+  if (registeredCount() >= MAX_USERS) return { ok: false, full: true }
+  while (pendingCount() >= MAX_PENDING) {
+    const old = [...users.values()].filter(u => !u.registered && !u.pairing).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0]
+    if (!old) return { ok: false }
+    log('evicting a stale pending pairing', mask(old.number))
+    try { old.sock?.end(undefined) } catch {}
+    users.delete(old.number)
+  }
+  const u = userFor(number)
+  u.claimedAt = Date.now()
+  return { ok: true, u }
+}
 
 // ---- control server: public page + pairing, health, owner-only status ----
 const selfTestPage = () => `<!doctype html>
@@ -698,13 +789,6 @@ const handleRequest = async (req, res) => {
   }
   // ---- tiktok link -> sound sticker -> straight into the number's own self chat ----
   const TT_CDN = /(^|\.)(tiktokcdn\.com|tiktokcdn-us\.com|tiktok\.com|tiktokv\.com|tikwm\.com)$/i
-  const ttHits = new Map()
-  const ttAllowed = (number) => {
-    const now = Date.now()
-    const arr = (ttHits.get(number) || []).filter(t => now - t < 3600 * 1000)
-    if (arr.length >= 12) return false
-    arr.push(now); ttHits.set(number, arr); return true
-  }
   // Accepts the number in any reasonable shape: exact key, or a local form that
   // ends with the same digits (e.g. 01559077557 vs 201559077557). Only when unambiguous.
   const resolveNumber = (digits) => {
@@ -723,7 +807,7 @@ const handleRequest = async (req, res) => {
   }
   if (url.pathname === '/api/sticker' && req.method === 'POST') {
     let raw = ''
-    for await (const c of req) { raw += c; if (raw.length > 4000) break }
+    try { raw = await readRawBody(req, 4096) } catch { return send(413, { error: 'الطلب كبير أوي.' }) }
     let link = ''
     let number = ''
     let dry = false
@@ -746,6 +830,8 @@ const handleRequest = async (req, res) => {
     }
       if (!ttAllowed(number)) return send(429, { error: 'طلبات كتير من الرقم ده. استنى شوية وجرب تاني.' })
     }
+    if (!convertAcquire()) return send(503, { error: 'الموقع مشغول دلوقتي، جرب تاني بعد شوية' })
+    try {
     let d = null
     try {
       const api = 'https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link)
@@ -838,6 +924,7 @@ const handleRequest = async (req, res) => {
     } finally {
       try { await fs.rm(dir, { recursive: true, force: true }) } catch {}
     }
+    } finally { convertRelease() }
   }
   if (url.pathname === '/api/status') {
     // the page only needs to know the bot is up; the counts are for the owner
@@ -850,7 +937,7 @@ const handleRequest = async (req, res) => {
   }
   if (url.pathname === '/api/pair' && req.method === 'POST') {
     let raw = ''
-    for await (const c of req) { raw += c; if (raw.length > 2000) break }
+    try { raw = await readRawBody(req, 2048) } catch { return send(413, { error: 'الطلب كبير أوي.' }) }
     let number = ''
     let pairLang = ''
     try {
@@ -871,39 +958,36 @@ const handleRequest = async (req, res) => {
       if (!proven) return send(409, { error: 'لو الرقم ده مربوط قبل كده، افتح نفس المتصفح اللي ربطت منه، أو كلم الدعم من صفحة كلّمنا.' })
       return send(200, { already: true, connected: existing.connection === 'open', number: authed(req, url) ? existing.number : null })
     }
-    if (!existing && registeredCount() >= MAX_USERS) {
-      return send(429, { error: 'الخدمة كاملة دلوقتي. جرب تاني بعد شوية.' })
+    const keyFor = key0 || number
+    // a code that is still live, or a request already minting one, keeps its socket
+    if (existing && !existing.registered && (existing.pairing || livePairCode(existing))) {
+      return send(429, { error: 'استنى شوية، فيه كود لسه شغال للرقم ده. جربه الأول، أو استنى دقيقة وجرب تاني.' })
     }
-    if (!existing && pendingCount() >= MAX_PENDING) {
-      const old = [...users.values()].filter(u => !u.registered).sort((a, b) => a.createdAt - b.createdAt)[0]
-      if (old) {
-        log('evicting a stale pending pairing', mask(old.number))
-        try { old.sock?.end(undefined) } catch {}
-        users.delete(old.number)
-      } else {
-        return send(429, { error: 'الخدمة مشغولة دلوقتي. جرب بعد شوية.' })
-      }
-    }
-    if (!pairGlobalAllowed()) return send(429, { error: 'الخدمة مشغولة دلوقتي. جرب بعد شوية.' })
-    const gate = pairAllowed(number)
+    if (!pairGlobalAllowed(keyFor)) return send(429, { error: 'الخدمة مشغولة دلوقتي. جرب بعد شوية.' })
+    const gate = pairAllowed(keyFor)
     if (!gate.ok) {
       if (gate.hourly) return send(429, { error: 'طلبت كود كتير للرقم ده. استنى ساعة وجرب تاني.' })
       return send(429, { error: `استنى ${Math.ceil((gate.wait || 60) / 60)} دقيقة قبل ما تطلب كود جديد.` })
     }
-    const u = userFor(number)
+    // claim the slot and mark the number as pairing in one synchronous step
+    const claim = claimPendingSlot(keyFor)
+    if (!claim.ok) return send(429, { error: claim.full ? 'الخدمة كاملة دلوقتي. جرب تاني بعد شوية.' : 'الخدمة مشغولة دلوقتي. جرب بعد شوية.' })
+    const u = claim.u
+    u.pairing = true
     setLang(u, pairLang)
     u.lastPairAt = Date.now()
     u.pairTimes.push(u.lastPairAt)
-    const code = await requestPair(number)
+    let code = null
+    try { code = await requestPair(keyFor) } finally { u.pairing = false }
     // this browser did the linking, so it gets the cookie the sticker box asks for
-    const fresh = users.get(number)
+    const fresh = users.get(keyFor)
     if (code && fresh) res.setHeader('set-cookie', 'bsk=' + stickerKey(fresh) + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000')
     if (!code) return send(504, { error: 'السيرفر مش قادر يطلع كود دلوقتي. جرب تاني بعد شوية.' })
     return send(200, { code })
   }
   if (url.pathname === '/api/unlink' && req.method === 'POST') {
     let raw = ''
-    for await (const c of req) { raw += c; if (raw.length > 1000) break }
+    try { raw = await readRawBody(req, 1024) } catch { return send(413, { error: 'الطلب كبير أوي.' }) }
     let number = ''
     try { number = String(JSON.parse(raw || '{}').number || '').replace(/\D/g, '') } catch {}
     const key = users.has(number) ? number : null
