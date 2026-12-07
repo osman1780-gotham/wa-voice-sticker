@@ -66,6 +66,24 @@ function pickShape(s) {
   try { localStorage.setItem('bs_shape', ttShape) } catch (e) {}
   paintShape()
 }
+var ttLen = 8
+try { var savedLen = Number(localStorage.getItem('bs_len')); if (savedLen === 8 || savedLen === 15) ttLen = savedLen } catch (e) {}
+function paintLen() {
+  var a = $('len8'), b = $('len15')
+  if (!a || !b) return
+  a.className = 'shapebtn' + (ttLen === 8 ? ' on' : '')
+  b.className = 'shapebtn' + (ttLen === 15 ? ' on' : '')
+  a.setAttribute('aria-checked', ttLen === 8 ? 'true' : 'false')
+  b.setAttribute('aria-checked', ttLen === 15 ? 'true' : 'false')
+}
+function pickLen(n) {
+  ttLen = n === 15 ? 15 : 8
+  try { localStorage.setItem('bs_len', String(ttLen)) } catch (e) {}
+  paintLen()
+}
+if ($('len8')) $('len8').addEventListener('click', function () { pickLen(8) })
+if ($('len15')) $('len15').addEventListener('click', function () { pickLen(15) })
+paintLen()
 if ($('shapesq')) $('shapesq').addEventListener('click', function () { pickShape('square') })
 if ($('shapeht')) $('shapeht').addEventListener('click', function () { pickShape('heart') })
 paintShape()
@@ -83,11 +101,11 @@ $('ttgo').addEventListener('click', async function () {
     var s = await fetch('/api/session?number=' + encodeURIComponent(number)).then(function (r) { return r.json() })
     if (!s.paired) { ttSay('الرقم ده مش مربوط لسه. اكتبه بالكود الدولي زي 201559077557 من غير ٠ في الأول، أو اربط رقمك من فوق.'); $('num').focus(); return }
     if (!s.connected) { ttSay('الرقم مربوط بس مش متصل دلوقتي. افتح واتساب من الموبايل واستنى ثانية وجرب تاني.'); return }
-    var r = await fetch('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: link, number: number, shape: ttShape, lang: (window.BS && BS.lang()) || 'ar' }) })
+    var r = await fetch('/api/sticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: link, number: number, shape: ttShape, seconds: ttLen, lang: (window.BS && BS.lang()) || 'ar' }) })
     var j = await r.json()
     if (j.ok) {
       var msg = 'تم ✅ الملصق في شات «رسالة لنفسك»'
-      if (j.trimmed) msg += ' — أول ' + (j.seconds || 8) + ' ثواني من الفيديو'
+      if (j.trimmed) msg += ' — أول ' + (j.seconds || ttLen) + ' ثانية من الفيديو'
       else if (j.seconds) msg += ' (' + j.seconds + ' ثانية)'
       if (j.audio) msg += '، بصوت'
       else msg += ' — الفيديو ده مفيهوش صوت، فالملصق ساكت'
