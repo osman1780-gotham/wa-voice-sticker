@@ -101,14 +101,14 @@ export async function makeSoundSticker({ inputPath, outDir, maxSeconds = 8, maxB
   const maskPath = heart ? await writeHeartMask(outDir) : null
 
   let used = null
-  // compression_level 0 is far faster than 6 for a small size penalty: matters on a 0.1 vCPU box.
-  // The heart's alpha channel costs bytes on every frame, so it pays a little more compression
-  // time (level 3) and can drop to 5 fps instead of 8 to stay under the same 500 KB limit.
-  // Square keeps the exact ladder it always had.
-  const tries = heart
-    ? [[6, 22], [6, 16], [6, 12], [5, 12], [5, 8]]
-    : [[8, 35], [8, 28], [8, 22], [8, 16], [6, 35], [6, 28], [6, 22], [6, 16]]
-  const clevel = heart ? 3 : 0
+  // compression level 3 costs a little time and saves about a fifth of the bytes at the same
+  // quality: that is what makes a 15 second sticker fit in WhatsApp's 500 KB.
+  // The frame rate starts lower for longer clips so the first attempt is close to the limit
+  // instead of re-encoding the same 15 seconds a dozen times on a slow box.
+  const fpsList = seconds > 12 ? [5, 4, 3] : seconds > 8 ? [6, 5, 4] : [8, 6, 5, 4]
+  const tries = []
+  for (const fps of fpsList) for (const q of [35, 28, 22, 16, 12]) tries.push([fps, q])
+  const clevel = 3
   outer: for (const [fps, q] of tries) {
     if (heart) {
       await run(FFMPEG(), ['-t', String(seconds), '-i', inputPath,

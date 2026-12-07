@@ -18,7 +18,7 @@ WhatsApp sticker (512x512, up to 8s, <=500KB) with the original sound attached.
 - `CONTROL_TOKEN`   secret for /status and /pair
 - `SESSION_KEY`     key used to encrypt the session backup
 - `SESSION_BACKUP_URL`  HTTP endpoint that accepts PUT (GET returns the blob)
-- `MAX_SECONDS`     sticker length cap (default 8)
+- `MAX_SECONDS`     hard sticker length cap (default 15; visitors pick 8 or 15)
 - `RENDER_EXTERNAL_URL` set automatically on Render, used for the keep-alive ping
 
 
