@@ -14,7 +14,7 @@ import makeWASocket, {
   generateWAMessageFromContent,
   generateMessageIDV2
 } from '@whiskeysockets/baileys'
-import { makeSoundSticker, probe } from './media.js'
+import { makeSoundSticker, makeImageSticker, probe } from './media.js'
 import { page } from './page.js'
 import { logsPage } from './logs-page.js'
 import ffmpegStatic from 'ffmpeg-static'
@@ -514,6 +514,14 @@ const TRY_MAX_BYTES = Number(process.env.TRY_MAX_BYTES || 8 * 1024 * 1024)
 const TRY_SECONDS = Number(process.env.TRY_SECONDS || 3)
 const TRY_HOURLY_MAX = Number(process.env.TRY_HOURLY_MAX || 6)
 const TRY_TYPES = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv' }
+// a still picture is allowed too: the sticker comes back without sound
+const TRY_IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }
+function looksLikeImage(buf, ext) {
+  if (!buf || buf.length < 64) return false
+  if (ext === 'png') return buf[0] === 0x89 && buf.toString('latin1', 1, 4) === 'PNG'
+  if (ext === 'jpg') return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff
+  return buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP'
+}
 // the declared type is not trusted on its own: the first bytes have to be a real video container
 function looksLikeVideo(buf, ext) {
   if (!buf || buf.length < 1024) return false
@@ -883,12 +891,15 @@ const handleRequest = async (req, res) => {
     if (!ipAllowed('t:' + clientIp(req), TRY_HOURLY_MAX, 60 * 60 * 1000)) return send(429, { error: 'جربت كتير من الشبكة دي. استنى شوية وجرب تاني.' })
     const shape = String(url.searchParams.get('shape') || '') === 'heart' ? 'heart' : 'square'
     const ctype = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
-    const ext = TRY_TYPES[ctype]
-    if (!ext) return send(415, { error: 'الملف ده مش فيديو. ارفع فيديو mp4 أو mov أو webm.' })
+    const videoExt = TRY_TYPES[ctype]
+    const imageExt = TRY_IMAGE_TYPES[ctype]
+    const isImage = !videoExt && !!imageExt
+    const ext = videoExt || imageExt
+    if (!ext) return send(415, { error: 'الملف ده مش فيديو ولا صورة. ارفع فيديو mp4 أو mov أو webm، أو صورة png أو jpg أو webp.' })
     let buf = null
-    try { buf = await readBodyBuffer(req, TRY_MAX_BYTES) } catch { return send(413, { error: 'الفيديو كبير. ارفع حاجة أصغر من ٨ ميجا.' }) }
+    try { buf = await readBodyBuffer(req, TRY_MAX_BYTES) } catch { return send(413, { error: 'الملف كبير. ارفع حاجة أصغر من ٨ ميجا.' }) }
     if (!buf || !buf.length) return send(400, { error: 'الملف فاضي.' })
-    if (!looksLikeVideo(buf, ext)) return send(415, { error: 'الملف ده مش فيديو صالح.' })
+    if (isImage ? !looksLikeImage(buf, ext) : !looksLikeVideo(buf, ext)) return send(415, { error: isImage ? 'الملف ده مش صورة صالحة.' : 'الملف ده مش فيديو صالح.' })
     if (!convertAcquire()) return send(503, { error: 'الموقع مشغول دلوقتي، جرب تاني بعد شوية' })
     const id = 'try' + Date.now().toString(36) + crypto.randomBytes(4).toString('hex')
     const dir = path.join(WORK_DIR, id)
@@ -897,6 +908,13 @@ const handleRequest = async (req, res) => {
       const inputPath = path.join(dir, 'in.' + ext)
       await fs.writeFile(inputPath, buf)
       buf = null
+      if (isImage) {
+        const ri = await makeImageSticker({ inputPath, outDir: dir, maxBytes: 430 * 1024, shape })
+        const stickerI = await fs.readFile(ri.webpPath)
+        log('try image conversion', JSON.stringify({ shape: ri.shape, kb: Math.round(ri.bytes / 1024) }))
+        pushEvent('ok', 'تجربة صورة من غير ربط: ملصق ' + (ri.shape === 'heart' ? 'قلب' : 'مربع') + ' ' + Math.round(ri.bytes / 1024) + ' كيلو')
+        return send(200, { ok: true, kind: 'image', shape: ri.shape, seconds: 0, kb: Math.round(ri.bytes / 1024), sticker: stickerI.toString('base64'), audio: null })
+      }
       const info = await probe(inputPath)
       if (!info.hasVideo) return send(415, { error: 'الملف ده مفيهوش فيديو.' })
       const r = await makeSoundSticker({ inputPath, outDir: dir, maxSeconds: TRY_SECONDS, maxBytes: 430 * 1024, shape })
@@ -915,7 +933,7 @@ const handleRequest = async (req, res) => {
     } catch (e) {
       const msg = String((e && e.message) || e)
       log('try conversion failed', msg.slice(0, 200))
-      if (/even at lowest quality/.test(msg)) return send(400, { error: 'الفيديو ده تفاصيله كتير، مش بيتحول لملصق بحجم مسموح. جرب فيديو أبسط.' })
+      if (/even at lowest quality/.test(msg)) return send(400, { error: isImage ? 'الصورة دي تفاصيلها كتير، مش بتتحول لملصق بحجم مسموح. جرب صورة أبسط.' : 'الفيديو ده تفاصيله كتير، مش بيتحول لملصق بحجم مسموح. جرب فيديو أبسط.' })
       if (/no video stream/.test(msg)) return send(415, { error: 'الملف ده مفيهوش فيديو.' })
       return send(500, { error: 'حصلت مشكلة وأنا بحوّل الفيديو. جرب تاني.' })
     } finally {
