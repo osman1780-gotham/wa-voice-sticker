@@ -241,6 +241,8 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
 [dir=ltr] .brand{flex:none}
 [dir=ltr] .brand b{white-space:nowrap}
 [dir=ltr] .status{order:3;flex:1 1 100%;justify-content:center}
+.tryacts{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px}
+.tryacts .btn{flex:1;min-width:140px}
 </style>
 </head>
 <body>
@@ -297,9 +299,9 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
   <section class="panel try" id="tryPanel">
     <div class="label">تجربة سريعة</div>
     <h2>جرّبها من غير ما تربط رقمك</h2>
-    <p class="lead2">ارفع فيديو قصير من موبايلك — ٣ ثواني كفاية — وشوف الملصق بنفسك. من غير رقم، ومن غير ربط، ومفيش حاجة بتتخزن. المعاينة هنا ٣ ثواني بس، والمدة اللي تختارها تحت بتتطبق على ملصقات واتساب.</p>
-    <input id="tryfile" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska" class="hide">
-    <button id="trygo" class="btn">اختار فيديو وجرّب</button>
+    <p class="lead2">ارفع فيديو قصير من موبايلك — ٣ ثواني كفاية — وشوف الملصق بنفسك. من غير رقم، ومن غير ربط، ومفيش حاجة بتتخزن. المعاينة هنا ٣ ثواني بس، والمدة اللي تختارها تحت بتتطبق على ملصقات واتساب. وصورة كمان بتتحول لملصق، بس من غير صوت.</p>
+    <input id="tryfile" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,image/png,image/jpeg,image/webp" class="hide">
+    <button id="trygo" class="btn">اختار فيديو أو صورة وجرّب</button>
     <div id="tryhint" class="hintline"></div>
     <div id="tryerr" class="err hide"></div>
     <div id="tryout" class="tryout hide">
@@ -308,6 +310,11 @@ footer{margin-top:clamp(22px,4vw,34px);color:#8B948E;font-size:12.5px;text-align
         <p class="tryline" id="tryline">ده شكل الملصق اللي هيتبعت في واتساب.</p>
         <audio id="tryaudio" class="tryaudio" controls preload="metadata"></audio>
         <p class="tryfine" id="tryfine">الصوت هنا لوحده، لأن المتصفح مش بيشغّل صوت جوه الملصق. في واتساب بيوصل الصوت جوه الملصق نفسه.</p>
+        <div class="tryacts">
+          <button id="trydl" class="btn ghost">نزّل الملصق</button>
+          <button id="tryshare" class="btn ghost hide">شارك</button>
+        </div>
+        <p class="tryfine" id="trykeep">اللي بتنزّله هو صورة الملصق، والصوت ملف لوحده. مفيش تطبيق تاني بيشغّل صوت الـwebp، فالتنزيل مش بيتركب في واتساب كملصق بصوت.</p>
         <button id="trycta" class="btn ghost">عايزه في واتساب؟ اربط رقمك</button>
       </div>
     </div>

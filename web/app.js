@@ -144,22 +144,45 @@ if ($('trycta')) $('trycta').addEventListener('click', function () {
   if (p) p.scrollIntoView({ behavior: 'smooth', block: 'start' })
   if ($('num')) setTimeout(function () { $('num').focus() }, 400)
 })
+var tryBlob = null
+if ($('trydl')) $('trydl').addEventListener('click', function () {
+  if (!tryBlob) return
+  var a = document.createElement('a')
+  a.href = URL.createObjectURL(tryBlob)
+  a.download = 'sticker.webp'
+  document.body.appendChild(a); a.click()
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove() }, 1500)
+})
+if ($('tryshare')) {
+  var canShareFiles = !!(navigator.canShare && navigator.share)
+  try { canShareFiles = canShareFiles && navigator.canShare({ files: [new File([new Blob(['x'], { type: 'image/webp' })], 'sticker.webp', { type: 'image/webp' })] }) } catch (e) { canShareFiles = false }
+  if (canShareFiles) {
+    show('tryshare', true)
+    $('tryshare').addEventListener('click', async function () {
+      if (!tryBlob) return
+      try { await navigator.share({ files: [new File([tryBlob], 'sticker.webp', { type: 'image/webp' })], title: 'ستيكر بصوت' }) } catch (e) {}
+    })
+  }
+}
 if ($('tryfile')) $('tryfile').addEventListener('change', async function () {
   var f = this.files && this.files[0]
   this.value = ''
   if (!f || tryBusy) return
   show('tryerr', false); show('tryout', false)
-  if (!/^video\/(mp4|quicktime|webm|x-matroska)$/.test(f.type || '')) { tryFail('الملف ده مش فيديو. ارفع فيديو mp4 أو mov أو webm.'); return }
-  if (f.size > 8 * 1024 * 1024) { tryFail('الفيديو كبير. ارفع حاجة أصغر من ٨ ميجا.'); return }
+  var ftype = f.type || ''
+  var isImg = /^image\/(png|jpeg|webp)$/.test(ftype)
+  if (!isImg && !/^video\/(mp4|quicktime|webm|x-matroska)$/.test(ftype)) { tryFail('الملف ده مش فيديو ولا صورة. ارفع فيديو mp4 أو mov أو webm، أو صورة png أو jpg أو webp.'); return }
+  if (f.size > 8 * 1024 * 1024) { tryFail('الملف كبير. ارفع حاجة أصغر من ٨ ميجا.'); return }
   tryBusy = true; $('trygo').disabled = true; $('trygo').textContent = 'بجهز الملصق…'
-  trySay('بحوّل الفيديو… ثانية واحدة.')
+  trySay(isImg ? 'بحوّل الصورة… ثانية واحدة.' : 'بحوّل الفيديو… ثانية واحدة.')
   try {
     var r = await fetch('/api/try?shape=' + encodeURIComponent(ttShape), { method: 'POST', headers: { 'content-type': f.type }, body: f })
     var j = await r.json().catch(function () { return {} })
     if (!r.ok || !j.ok) { tryFail(j.error || 'حصلت مشكلة وأنا بحوّل الفيديو. جرب تاني.'); trySay(''); return }
     for (var k = 0; k < tryUrls.length; k++) { try { URL.revokeObjectURL(tryUrls[k]) } catch (e) {} }
     tryUrls = []
-    var img = URL.createObjectURL(b64Blob(j.sticker, 'image/webp'))
+    tryBlob = b64Blob(j.sticker, 'image/webp')
+    var img = URL.createObjectURL(tryBlob)
     tryUrls.push(img)
     $('tryimg').src = img
     if (j.audio) {
@@ -171,16 +194,21 @@ if ($('tryfile')) $('tryfile').addEventListener('change', async function () {
       $('tryaudio').removeAttribute('src')
       show('tryaudio', false)
     }
-    $('tryline').textContent = (j.shape === 'heart' ? 'الملصق ده على شكل قلب' : 'الملصق ده مربع') + ' · ' + (j.seconds || 3) + ' ثانية · ' + (j.kb || '') + ' كيلو'
-    $('tryfine').textContent = j.audio
-      ? 'الصوت هنا لوحده، لأن المتصفح مش بيشغّل صوت جوه الملصق. في واتساب بيوصل الصوت جوه الملصق نفسه.'
-      : 'الفيديو ده مفيهوش صوت، فالملصق هيوصل ساكت.'
+    if (j.kind === 'image') {
+      $('tryline').textContent = (j.shape === 'heart' ? 'الملصق ده صورة على شكل قلب' : 'الملصق ده صورة مربعة') + ' · ' + (j.kb || '') + ' كيلو'
+      $('tryfine').textContent = 'الصورة ملهاش صوت، فالملصق هيوصل ساكت.'
+    } else {
+      $('tryline').textContent = (j.shape === 'heart' ? 'الملصق ده على شكل قلب' : 'الملصق ده مربع') + ' · ' + (j.seconds || 3) + ' ثانية · ' + (j.kb || '') + ' كيلو'
+      $('tryfine').textContent = j.audio
+        ? 'الصوت هنا لوحده، لأن المتصفح مش بيشغّل صوت جوه الملصق. في واتساب بيوصل الصوت جوه الملصق نفسه.'
+        : 'الفيديو ده مفيهوش صوت، فالملصق هيوصل ساكت.'
+    }
     show('tryout', true)
     trySay('تمام ✅ ده الملصق زي ما هيوصل في واتساب.', 'good')
   } catch (e) {
     tryFail('مش قادر أوصل للسيرفر دلوقتي. جرب تاني بعد شوية.'); trySay('')
   } finally {
-    tryBusy = false; $('trygo').disabled = false; $('trygo').textContent = 'اختار فيديو وجرّب'
+    tryBusy = false; $('trygo').disabled = false; $('trygo').textContent = 'اختار فيديو أو صورة وجرّب'
   }
 })
 
