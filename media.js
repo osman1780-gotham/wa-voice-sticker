@@ -152,3 +152,33 @@ export async function makeSoundSticker({ inputPath, outDir, maxSeconds = 8, maxB
     bytes: used.bytes, fps: used.fps, q: used.q, audioBytes, shape: heart ? 'heart' : 'square'
   }
 }
+
+// A still picture becomes a sticker too: no sound, same square or heart shape,
+// same size ladder as a clip so the result stays inside WhatsApp's limit.
+export async function makeImageSticker({ inputPath, outDir, maxBytes = 430 * 1024, shape = 'square' }) {
+  await fs.mkdir(outDir, { recursive: true })
+  const heart = shape === 'heart'
+  const maskPath = heart ? await writeHeartMask(outDir) : null
+  const webpPath = path.join(outDir, 'sticker.webp')
+  const still = 1.2
+  let used = null
+  for (const q of [35, 28, 22, 16, 12]) {
+    if (heart) {
+      await run(FFMPEG(), ['-loop', '1', '-t', String(still), '-i', inputPath,
+        '-loop', '1', '-t', String(still), '-i', maskPath,
+        '-filter_complex', `[0:v]${squareFilter(8)},format=rgba[base];` +
+          `[1:v]format=gray,scale=512:512:flags=neighbor[mask];` +
+          `[base][mask]alphamerge,format=yuva420p[out]`,
+        '-map', '[out]', '-c:v', 'libwebp_anim', '-lossless', '0',
+        '-q:v', String(q), '-compression_level', '3', '-loop', '0', '-an', webpPath])
+    } else {
+      await run(FFMPEG(), ['-loop', '1', '-t', String(still), '-i', inputPath,
+        '-vf', squareFilter(8), '-c:v', 'libwebp_anim', '-lossless', '0',
+        '-q:v', String(q), '-compression_level', '3', '-loop', '0', '-an', webpPath])
+    }
+    const st = await fs.stat(webpPath)
+    if (st.size <= maxBytes) { used = { q, bytes: st.size }; break }
+  }
+  if (!used) throw new Error('image is too detailed even at lowest quality')
+  return { webpPath, oggPath: null, seconds: 0, hasAudio: false, bytes: used.bytes, q: used.q, shape: heart ? 'heart' : 'square', kind: 'image' }
+}
