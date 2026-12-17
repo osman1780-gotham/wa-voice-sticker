@@ -155,3 +155,14 @@ export function linkText(kind, url, lang) {
   if (kind === 'wm') return 'النسخة النضيفة مش متاحة، ودي نسخة عليها علامة تيك توك: ' + url + '\nاللينك شغال ٢٤ ساعة.'
   return 'الفيديو الكامل زي ما بعته: ' + url + '\nاللينك شغال ٢٤ ساعة، وأي علامة مائية فيه بتفضل.'
 }
+
+// how the full video is delivered: 'video' (as it is), 'compressed' (re-encoded to fit), 'document'
+export function videoText(kind, mode, lang) {
+  const base = lang === 'en'
+    ? { clean: 'The full video, no watermark.', wm: 'The clean copy is not available, so this one carries the TikTok watermark.', upload: 'The full video, exactly as you sent it.' }[kind]
+    : { clean: 'الفيديو الكامل من غير علامة مائية.', wm: 'النسخة النضيفة مش متاحة، ودي نسخة عليها علامة تيك توك.', upload: 'الفيديو الكامل زي ما بعته.' }[kind]
+  const tail = lang === 'en'
+    ? { video: '', compressed: ' Compressed a little so WhatsApp delivers it.', document: ' Sent as a file because of its size.' }[mode]
+    : { video: '', compressed: ' اتضغط شوية عشان يوصل على واتساب.', document: ' اتبعت كملف عشان الحجم.' }[mode]
+  return (base || '') + (tail || '')
+}
